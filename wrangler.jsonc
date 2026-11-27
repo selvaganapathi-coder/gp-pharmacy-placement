@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gp-pharmacy-placement",
+  "main": "./cloudflare/worker.ts",
+  "compatibility_date": "2026-11-27",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "15a80275dd2ce416ad41797a2e1f270e",
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "placement-db",
+      "database_id": "f3ec3dc7-d485-4a43-97ed-ff81673e85ce"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STORAGE",
+      "bucket_name": "placement-storage"
+    }
+  ]
+}

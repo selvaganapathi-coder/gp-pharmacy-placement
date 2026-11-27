@@ -1,0 +1,32 @@
+{
+  "name": "gp-pharmacy-placement",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Root helper — run apps from frontend/ and backend/",
+  "scripts": {
+    "dev": "concurrently -k \"npm:dev:api\" \"npm:dev:ui\"",
+    "dev:ui": "npm run dev --prefix frontend",
+    "dev:api": "npm run dev --prefix backend",
+    "install:all": "npm install --prefix frontend && npm install --prefix backend",
+    "build": "npm run build --prefix frontend && npm run build --prefix backend",
+    "build:ui": "npm run build --prefix frontend",
+    "build:api": "npm run build --prefix backend",
+    "netlify:build": "npm run build --prefix frontend && npm run build --prefix backend",
+    "cf:build": "npm run build:ui && wrangler deploy --dry-run",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "npm run build:ui && wrangler deploy",
+    "deploy": "cf deploy"
+  },
+  "devDependencies": {
+    "@netlify/functions": "^2.8.2",
+    "@types/bcryptjs": "^2.4.6",
+    "cf": "^0.15.0",
+    "concurrently": "^9.1.2",
+    "serverless-http": "^3.2.0",
+    "wrangler": "^4.169.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "express": "^5.2.1"
+  }
+}
