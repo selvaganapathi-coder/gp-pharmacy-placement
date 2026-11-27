@@ -106,7 +106,7 @@ export async function handlePhase3Routes(
     return json({ bank: { id, name, status: "ACTIVE", version: 1, _count: { questions: 0 } } }, 201);
   }
 
-  const qbMatch = pathname.match(/^\/api\/question-banks\/([^/]+)(?:\/(quality|questions|questions\/[^/]+))?$/);
+  const qbMatch = pathname.match(/^\/api\/question-banks\/([^/]+)(?:\/(quality|export\.csv|questions|questions\/bulk|questions\/[^/]+))?$/);
   if (qbMatch) {
     if (!isStaffOrAdmin(user.role)) return json({ error: "Forbidden" }, 403);
     const bankId = qbMatch[1]!;
@@ -114,6 +114,51 @@ export async function handlePhase3Routes(
 
     if (sub === "quality" && method === "GET") {
       return json({ items: [], summary: { total: 0, flagged: 0 } });
+    }
+
+    if (sub === "export.csv" && method === "GET") {
+      const qRows = await db.prepare(`SELECT * FROM BankQuestion WHERE bankId = ? ORDER BY createdAt ASC`).bind(bankId).all<Record<string, unknown>>();
+      const lines = ["Prompt,Option A,Option B,Option C,Option D,Correct,Difficulty,Marks,Topic"];
+      for (const q of qRows.results) {
+        const opts = await db.prepare(`SELECT text, isCorrect FROM BankOption WHERE questionId = ?`).bind(q.id).all<{ text: string; isCorrect: number }>();
+        const texts = [0, 1, 2, 3].map((idx) => `"${String(opts.results[idx]?.text ?? "").replace(/"/g, '""')}"`);
+        const corrIdx = opts.results.findIndex((o) => o.isCorrect === 1);
+        const corrLetter = corrIdx >= 0 ? String.fromCharCode(65 + corrIdx) : "A";
+        lines.push([
+          `"${String(q.prompt ?? "").replace(/"/g, '""')}"`,
+          ...texts,
+          corrLetter,
+          String(q.difficulty ?? ""),
+          String(q.marks ?? 1),
+          `"${String(q.subCategory ?? "").replace(/"/g, '""')}"`,
+        ].join(","));
+      }
+      return new Response(lines.join("\n"), {
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="bank-${bankId}.csv"`,
+        },
+      });
+    }
+
+    if (sub === "questions/bulk" && method === "POST") {
+      const body = await readJson<{ ids?: string[]; patch?: Record<string, unknown> }>(request);
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      const patch = body.patch ?? {};
+      let updated = 0;
+      for (const qid of ids) {
+        if (typeof patch.status === "string") {
+          await db.prepare(`UPDATE BankQuestion SET status = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.status, qid, bankId).run();
+        }
+        if (typeof patch.difficulty === "string") {
+          await db.prepare(`UPDATE BankQuestion SET difficulty = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.difficulty, qid, bankId).run();
+        }
+        if (patch.marks != null) {
+          await db.prepare(`UPDATE BankQuestion SET marks = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(Number(patch.marks), qid, bankId).run();
+        }
+        updated++;
+      }
+      return json({ updated });
     }
 
     if (sub === "questions" && method === "POST") {
@@ -289,6 +334,81 @@ export async function handlePhase3Routes(
         withScores: students.filter((s) => s.averagePercent != null).length,
       },
     });
+  }
+
+  if (pathname === "/api/admin/students/import" && method === "POST") {
+    if (!isAdmin(user.role)) return json({ error: "Forbidden" }, 403);
+    const body = await readJson<{
+      students?: Record<string, unknown>[];
+      defaultPassword?: string;
+      mustChangePassword?: boolean;
+    }>(request);
+    const list = Array.isArray(body.students) ? body.students : [];
+    const defaultPwd = String(body.defaultPassword ?? "TempPass1");
+    if (defaultPwd.length < 8) {
+      return json({ error: "Default password must be at least 8 characters." }, 400);
+    }
+    const defaultHash = hashPassword(defaultPwd);
+    const mustChange = body.mustChangePassword === false ? 0 : 1;
+
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i]!;
+      const email = String(row.email ?? "").trim().toLowerCase();
+      const name = String(row.name ?? "").trim();
+      const role = String(row.role ?? "STUDENT").toUpperCase();
+      if (!email || !name) {
+        skipped++;
+        errors.push(`Row ${i + 1}: missing email or name`);
+        continue;
+      }
+      const existing = await db.prepare(`SELECT id FROM User WHERE email = ? LIMIT 1`).bind(email).first<{ id: string }>();
+      if (existing) {
+        await db
+          .prepare(
+            `UPDATE User SET name = ?, role = ?, program = ?, levelType = ?, level = ?, section = ?, rollNo = ?, isActive = 1 WHERE id = ?`
+          )
+          .bind(
+            name,
+            role,
+            row.program ?? null,
+            row.levelType ?? null,
+            row.level ?? null,
+            row.section ?? null,
+            row.rollNo ?? null,
+            existing.id
+          )
+          .run();
+        updated++;
+      } else {
+        await db
+          .prepare(
+            `INSERT INTO User (id, email, passwordHash, mustChangePassword, failedLoginCount, tokenVersion, name, role, program, levelType, level, section, rollNo, isActive, totpEnabled, createdAt)
+             VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP)`
+          )
+          .bind(
+            randomId(),
+            email,
+            defaultHash,
+            mustChange,
+            name,
+            role,
+            row.program ?? null,
+            row.levelType ?? null,
+            row.level ?? null,
+            row.section ?? null,
+            row.rollNo ?? null
+          )
+          .run();
+        created++;
+      }
+    }
+
+    return json({ ok: true, created, updated, skipped, errors });
   }
 
   if (pathname === "/api/admin/students" && method === "GET") {

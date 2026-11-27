@@ -260,6 +260,44 @@ export async function handlePhase2Routes(
           .bind(body.title, body.description ?? null, Number(body.durationMin ?? 30), testId)
           .run();
       }
+      if (Array.isArray(body.questions)) {
+        await db.prepare(`DELETE FROM Question WHERE testId = ?`).bind(testId).run();
+        const questions = body.questions as Record<string, unknown>[];
+        for (let i = 0; i < questions.length; i++) {
+          const q = questions[i]!;
+          const qId = randomId();
+          await db
+            .prepare(
+              `INSERT INTO Question (id, testId, prompt, questionType, topic, difficulty, marks, explanation, "order", createdAt, updatedAt)
+               VALUES (?, ?, ?, 'SINGLE_MCQ', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+            )
+            .bind(
+              qId,
+              testId,
+              String(q.prompt ?? ""),
+              q.topic ?? null,
+              q.difficulty ?? null,
+              Number(q.marks ?? 1),
+              q.explanation ?? null,
+              i + 1
+            )
+            .run();
+          const opts = Array.isArray(q.options) ? (q.options as unknown[]) : [];
+          const correctIdx = Number(q.correctIndex ?? 0);
+          for (let oi = 0; oi < opts.length; oi++) {
+            const rawOpt = opts[oi];
+            const text = typeof rawOpt === "string" ? rawOpt : String((rawOpt as { text?: string })?.text ?? "");
+            const isCorrect =
+              typeof rawOpt === "object" && rawOpt !== null && "isCorrect" in rawOpt
+                ? Boolean((rawOpt as { isCorrect?: boolean }).isCorrect)
+                : oi === correctIdx;
+            await db
+              .prepare(`INSERT INTO Option (id, questionId, text, isCorrect) VALUES (?, ?, ?, ?)`)
+              .bind(randomId(), qId, text, isCorrect ? 1 : 0)
+              .run();
+          }
+        }
+      }
       return json({ ok: true });
     }
 
