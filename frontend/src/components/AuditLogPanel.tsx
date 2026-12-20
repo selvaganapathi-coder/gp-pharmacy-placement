@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 
 type AuditLog = {
   id: string;
@@ -27,25 +28,31 @@ function actionLabel(action: string): string {
 
 export function AuditLogPanel() {
   const [logs, setLogs] = useState<AuditLog[]>([]);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetPage = page, targetLimit = limit) => {
     setLoading(true);
     setErr(null);
     try {
-      const res = await api<{ logs: AuditLog[] }>("/api/admin/audit-logs");
+      const res = await api<{ logs: AuditLog[]; pagination?: PaginationInfo }>(
+        `/api/admin/audit-logs?page=${targetPage}&limit=${targetLimit}`
+      );
       setLogs(res.logs);
+      setPagination(res.pagination ?? null);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not load audit logs.");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [page, limit]);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(page, limit);
+  }, [load, page, limit]);
 
   return (
     <div className="space-y-4">
@@ -129,6 +136,17 @@ export function AuditLogPanel() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="px-4 pb-4">
+            <PaginationBar
+              pagination={pagination}
+              label="events"
+              onPageChange={(next) => setPage(next)}
+              onLimitChange={(nextLimit) => {
+                setLimit(nextLimit);
+                setPage(1);
+              }}
+            />
           </div>
         </div>
       ) : null}

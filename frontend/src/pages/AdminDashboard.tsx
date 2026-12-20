@@ -17,6 +17,7 @@ import {
 } from "@/components/Icons";
 import { COLLEGE_BRAND } from "@/lib/collegeBrand";
 import { MarksDownloadPanel } from "@/components/MarksDownloadPanel";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 import { TestsPanel } from "@/components/TestsPanel";
 import { UserManagement, type UserRow } from "@/components/UserManagement";
 import { api } from "@/lib/api";
@@ -170,15 +171,42 @@ export function AdminDashboard() {
   const [announceErr, setAnnounceErr] = useState<string | null>(null);
   const [announcePending, startAnnounce] = useTransition();
 
-  const load = useCallback(async () => {
-    const j = await api<{ users: UserRow[]; stats: typeof stats }>("/api/admin/users");
-    setUsers(j.users);
-    setStats(j.stats);
-  }, []);
+  const [userPage, setUserPage] = useState(1);
+  const [userLimit, setUserLimit] = useState(20);
+  const [userQuery, setUserQuery] = useState({ search: "", role: "", program: "" });
+  const [userPagination, setUserPagination] = useState<PaginationInfo | null>(null);
+
+  const load = useCallback(
+    async (targetPage = userPage, targetLimit = userLimit, q = userQuery) => {
+      const params = new URLSearchParams();
+      params.set("page", String(targetPage));
+      params.set("limit", String(targetLimit));
+      if (q.search) params.set("search", q.search);
+      if (q.role) params.set("role", q.role);
+      if (q.program) params.set("program", q.program);
+      const j = await api<{
+        users: UserRow[];
+        stats: typeof stats;
+        pagination?: PaginationInfo;
+      }>(`/api/admin/users?${params.toString()}`);
+      setUsers(j.users);
+      setStats(j.stats);
+      setUserPagination(j.pagination ?? null);
+    },
+    [userPage, userLimit, userQuery]
+  );
 
   useEffect(() => {
-    if (tab === "home" || tab === "users") void load();
-  }, [load, tab]);
+    if (tab === "home" || tab === "users") void load(userPage, userLimit, userQuery);
+  }, [load, tab, userPage, userLimit, userQuery]);
+
+  const handleUserFilterChange = useCallback(
+    (next: { search: string; role: string; program: string }) => {
+      setUserPage(1);
+      setUserQuery(next);
+    },
+    []
+  );
 
   useEffect(() => {
     if (tab !== "home") return;
@@ -824,11 +852,21 @@ export function AdminDashboard() {
 
           <UserManagement
             users={users}
-            onRefresh={() => void load()}
+            onRefresh={() => void load(userPage, userLimit, userQuery)}
             externalPanel={peoplePanel}
             onExternalPanelHandled={() => setPeoplePanel(null)}
             hidePrimaryActions
             compact
+            onServerFilterChange={handleUserFilterChange}
+          />
+          <PaginationBar
+            pagination={userPagination}
+            label="users"
+            onPageChange={(next) => setUserPage(next)}
+            onLimitChange={(nextLimit) => {
+              setUserLimit(nextLimit);
+              setUserPage(1);
+            }}
           />
         </div>
       ) : tab === "audit" ? (

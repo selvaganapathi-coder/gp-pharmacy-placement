@@ -47,6 +47,7 @@ type LoadedTest = {
   title: string;
   description: string | null;
   durationMin: number;
+  questionTimeSec?: number | null;
   allowRetake: boolean;
   questionsPerAttempt?: number | null;
   assessmentType?: string;
@@ -86,6 +87,7 @@ export function EditTestForm({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [durationMin, setDurationMin] = useState(30);
+  const [questionTimeSec, setQuestionTimeSec] = useState<number | "">("");
   const [allowRetake, setAllowRetake] = useState(false);
   const [questionsPerAttempt, setQuestionsPerAttempt] = useState<number | "">("");
   const [assessmentType, setAssessmentType] = useState<AssessmentTypeId>("APTITUDE");
@@ -146,6 +148,9 @@ export function EditTestForm({
         setTitle(t.title);
         setDescription(t.description ?? "");
         setDurationMin(t.durationMin);
+        setQuestionTimeSec(
+          t.questionTimeSec != null && t.questionTimeSec > 0 ? t.questionTimeSec : ""
+        );
         setAllowRetake(!!t.allowRetake);
         setQuestionsPerAttempt(
           t.questionsPerAttempt != null && t.questionsPerAttempt > 0
@@ -329,6 +334,7 @@ export function EditTestForm({
             title,
             description,
             durationMin,
+            questionTimeSec: questionTimeSec === "" ? null : Number(questionTimeSec),
             allowRetake,
             questionsPerAttempt: perStudent,
             topic,
@@ -510,6 +516,25 @@ export function EditTestForm({
                     max={180}
                     value={durationMin}
                     onChange={(e) => setDurationMin(Number(e.target.value))}
+                    className="new-test-field__input"
+                  />
+                </div>
+                <div>
+                  <label className="new-test-field__label" htmlFor="edit-qts">
+                    Per-question timer (seconds, optional)
+                  </label>
+                  <input
+                    id="edit-qts"
+                    type="number"
+                    min={5}
+                    max={600}
+                    placeholder="Off (full-paper timer)"
+                    value={questionTimeSec}
+                    onChange={(e) =>
+                      setQuestionTimeSec(
+                        e.target.value === "" ? "" : Math.max(5, Number(e.target.value))
+                      )
+                    }
                     className="new-test-field__input"
                   />
                 </div>

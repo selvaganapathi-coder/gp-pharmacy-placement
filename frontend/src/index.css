@@ -1770,6 +1770,14 @@
     @apply mt-2 text-sm leading-relaxed text-white/80;
   }
 
+  .exam-watermark {
+    @apply pointer-events-none fixed inset-0 z-20 grid grid-cols-2 gap-10 overflow-hidden p-8 opacity-[0.06] select-none sm:grid-cols-3;
+  }
+
+  .exam-watermark__item {
+    @apply -rotate-12 self-center text-center font-mono text-xs font-semibold tracking-wider text-slate-900;
+  }
+
   .exam-alert--secure {
     @apply border border-brand-200 bg-gradient-to-r from-brand-50 to-amber-50 text-brand-950;
   }

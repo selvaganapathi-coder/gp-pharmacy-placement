@@ -8,6 +8,7 @@ import {
 } from "@/components/charts";
 import { DashboardShell } from "@/components/DashboardShell";
 import { IconChart, IconClipboard } from "@/components/Icons";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 import { useStaffDepartmentScope } from "@/hooks/useStaffDepartmentScope";
 import { api, downloadStudentMarksReport } from "@/lib/api";
 import { programOptions, type Program } from "@/lib/academic";
@@ -50,6 +51,9 @@ export function StaffStudentsPage({ role = "staff" }: StaffStudentsPageProps) {
     role === "admin" ? "/dashboard/admin/analytics" : "/dashboard/staff/analytics";
 
   const [students, setStudents] = useState<RosterStudent[]>([]);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
   const [totals, setTotals] = useState({ students: 0, withScores: 0 });
   const [q, setQ] = useState("");
   const [program, setProgram] = useState<Program | "">("");
@@ -72,22 +76,30 @@ export function StaffStudentsPage({ role = "staff" }: StaffStudentsPageProps) {
   }, [role, programChoices, program]);
 
   useEffect(() => {
+    setPage(1);
+  }, [q, program]);
+
+  useEffect(() => {
     let cancelled = false;
     const t = window.setTimeout(() => {
       void (async () => {
         setLoading(true);
         try {
           const params = new URLSearchParams();
+          params.set("page", String(page));
+          params.set("limit", String(limit));
           if (q.trim()) params.set("q", q.trim());
           if (program) params.set("program", program);
           const qs = params.toString();
           const res = await api<{
             students: RosterStudent[];
             totals: { students: number; withScores: number };
+            pagination?: PaginationInfo;
           }>(`${listUrl}${qs ? `?${qs}` : ""}`);
           if (!cancelled) {
             setStudents(res.students);
             setTotals(res.totals);
+            setPagination(res.pagination ?? null);
             setErr(null);
           }
         } catch (e) {
@@ -103,7 +115,7 @@ export function StaffStudentsPage({ role = "staff" }: StaffStudentsPageProps) {
       cancelled = true;
       window.clearTimeout(t);
     };
-  }, [listUrl, q, program]);
+  }, [listUrl, q, program, page, limit]);
 
   const filterCounts = useMemo(
     () => ({
@@ -467,6 +479,17 @@ export function StaffStudentsPage({ role = "staff" }: StaffStudentsPageProps) {
                   </li>
                 ))}
               </ul>
+              <div className="px-4 pb-4">
+                <PaginationBar
+                  pagination={pagination}
+                  label="students"
+                  onPageChange={(next) => setPage(next)}
+                  onLimitChange={(nextLimit) => {
+                    setLimit(nextLimit);
+                    setPage(1);
+                  }}
+                />
+              </div>
             </>
           )}
         </section>

@@ -60,6 +60,7 @@ export function NewTestForm({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [durationMin, setDurationMin] = useState(30);
+  const [questionTimeSec, setQuestionTimeSec] = useState<number | "">("");
   const [allowRetake, setAllowRetake] = useState(false);
   const [questionsPerAttempt, setQuestionsPerAttempt] = useState<number | "">("");
   const [easyCount, setEasyCount] = useState<number | "">("");
@@ -279,6 +280,7 @@ export function NewTestForm({
             title,
             description,
             durationMin,
+            questionTimeSec: questionTimeSec === "" ? null : Number(questionTimeSec),
             allowRetake,
             questionsPerAttempt: perStudent,
             difficultyBlueprint: blueprint,
@@ -430,6 +432,25 @@ export function NewTestForm({
                     max={180}
                     value={durationMin}
                     onChange={(e) => setDurationMin(Number(e.target.value))}
+                    className="new-test-field__input"
+                  />
+                </div>
+                <div>
+                  <label className="new-test-field__label" htmlFor="qts">
+                    Per-question timer (seconds, optional)
+                  </label>
+                  <input
+                    id="qts"
+                    type="number"
+                    min={5}
+                    max={600}
+                    placeholder="Off (full-paper timer)"
+                    value={questionTimeSec}
+                    onChange={(e) =>
+                      setQuestionTimeSec(
+                        e.target.value === "" ? "" : Math.max(5, Number(e.target.value))
+                      )
+                    }
                     className="new-test-field__input"
                   />
                 </div>

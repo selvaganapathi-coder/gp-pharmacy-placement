@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DashboardShell } from "@/components/DashboardShell";
 import { DepartmentScopeBanner } from "@/components/DepartmentScopeBanner";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 import { useStaffDepartmentScope } from "@/hooks/useStaffDepartmentScope";
 import { useAcademicCatalog } from "@/hooks/useAcademicCatalog";
 import { api } from "@/lib/api";
@@ -69,7 +70,9 @@ export function LeaderboardPage({ role }: LeaderboardPageProps) {
   const [program, setProgram] = useState<Program | "">("");
   const [level, setLevel] = useState<string>("");
   const [section, setSection] = useState<string>("");
-  const [data, setData] = useState<Payload | null>(null);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [data, setData] = useState<(Payload & { pagination?: PaginationInfo }) | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -85,12 +88,18 @@ export function LeaderboardPage({ role }: LeaderboardPageProps) {
   }, [role, dept.managedPrograms, catalog.departments]);
 
   useEffect(() => {
+    setPage(1);
+  }, [scope, program, level, section]);
+
+  useEffect(() => {
     let cancelled = false;
     void (async () => {
       setLoading(true);
       try {
         const qs = new URLSearchParams();
         qs.set("scope", scope);
+        qs.set("page", String(page));
+        qs.set("limit", String(limit));
         if (role !== "student") {
           if (program) qs.set("program", program);
           if (level) {
@@ -99,7 +108,7 @@ export function LeaderboardPage({ role }: LeaderboardPageProps) {
           }
           if (section) qs.set("section", section);
         }
-        const res = await api<Payload>(`${apiBase}?${qs.toString()}`);
+        const res = await api<Payload & { pagination?: PaginationInfo }>(`${apiBase}?${qs.toString()}`);
         if (!cancelled) {
           setData(res);
           setErr(null);
@@ -116,7 +125,7 @@ export function LeaderboardPage({ role }: LeaderboardPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [apiBase, scope, program, level, section, role]);
+  }, [apiBase, scope, program, level, section, role, page, limit]);
 
   const topAvg = data?.rows[0]?.averagePercent ?? data?.groups[0]?.rows[0]?.averagePercent;
   const rankedCount =
@@ -362,6 +371,17 @@ export function LeaderboardPage({ role }: LeaderboardPageProps) {
                 <span>{data.rows.length} ranked</span>
               </div>
               {renderTable(data.rows, data.you?.userId)}
+              <div className="px-4 pb-4">
+                <PaginationBar
+                  pagination={data.pagination}
+                  label="ranked students"
+                  onPageChange={(next) => setPage(next)}
+                  onLimitChange={(nextLimit) => {
+                    setLimit(nextLimit);
+                    setPage(1);
+                  }}
+                />
+              </div>
             </section>
           )
         ) : null}

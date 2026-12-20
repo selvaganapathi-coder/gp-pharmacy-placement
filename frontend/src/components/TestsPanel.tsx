@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 import {
   IconCalendar,
   IconChart,
@@ -78,6 +79,9 @@ export function TestsPanel({
   const { user } = useAuth();
   const listUrl = mode === "admin" ? "/api/admin/tests" : "/api/staff/tests";
   const [tests, setTests] = useState<TestRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
   const [managedPrograms, setManagedPrograms] = useState<Program[]>(allowedPrograms ?? []);
   const [filters, setFilters] = useState<TestFilterState>(defaultTestFilters);
   const [statusChip, setStatusChip] = useState<StatusChip>("all");
@@ -122,10 +126,15 @@ export function TestsPanel({
     [filtered]
   );
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (targetPage = page, targetLimit = limit) => {
     try {
-      const res = await api<{ tests: TestRow[]; managedPrograms?: Program[] }>(listUrl);
+      const res = await api<{
+        tests: TestRow[];
+        managedPrograms?: Program[];
+        pagination?: PaginationInfo;
+      }>(`${listUrl}?page=${targetPage}&limit=${targetLimit}`);
       setTests(res.tests);
+      setPagination(res.pagination ?? null);
       if (res.managedPrograms?.length) setManagedPrograms(res.managedPrograms);
       setErr(null);
     } catch (e) {
@@ -505,6 +514,14 @@ export function TestsPanel({
                                 ) : null}
                               </Link>
                             ) : null}
+                            {t.isPublished && resultsPath ? (
+                              <Link
+                                to={resultsPath(t.id).replace(/\/results$/, "/live")}
+                                className="tests-action !bg-amber-400 !text-amber-950 !border-amber-500 hover:!bg-amber-300 font-semibold"
+                              >
+                                Live
+                              </Link>
+                            ) : null}
                             <details className="tests-more">
                               <summary className="tests-action" title="More">
                                 <IconDots className="h-3.5 w-3.5" aria-hidden />
@@ -560,6 +577,21 @@ export function TestsPanel({
               </table>
             </div>
           )}
+          <div className="px-4 pb-4">
+            <PaginationBar
+              pagination={pagination}
+              label="assessments"
+              onPageChange={(next) => {
+                setPage(next);
+                void load(next, limit);
+              }}
+              onLimitChange={(nextLimit) => {
+                setLimit(nextLimit);
+                setPage(1);
+                void load(1, nextLimit);
+              }}
+            />
+          </div>
         </div>
       </div>
 

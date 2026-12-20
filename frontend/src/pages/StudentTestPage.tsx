@@ -13,7 +13,14 @@ type InProgressSession = {
     id: string;
     title: string;
     durationMin: number;
-    questions: { id: string; prompt: string; options: { id: string; text: string }[]; topic?: string | null }[];
+    questionTimeSec?: number | null;
+    questions: {
+      id: string;
+      prompt: string;
+      options: { id: string; text: string }[];
+      topic?: string | null;
+      timeLimitSec?: number | null;
+    }[];
   };
   attempt: { id: string; startedAt: string; endsAt?: string };
   deadlineIso: string;
@@ -122,6 +129,7 @@ export function StudentTestPage() {
         attemptId={data.attempt.id}
         title={data.test.title}
         durationMin={data.test.durationMin}
+        questionTimeSec={data.test.questionTimeSec ?? null}
         deadlineIso={data.deadlineIso}
         serverNowIso={data.serverNowIso}
         questions={data.test.questions}

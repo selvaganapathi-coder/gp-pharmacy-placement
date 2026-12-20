@@ -1,0 +1,2 @@
+ALTER TABLE "Test" ADD COLUMN "questionTimeSec" INTEGER;
+ALTER TABLE "Question" ADD COLUMN "timeLimitSec" INTEGER;

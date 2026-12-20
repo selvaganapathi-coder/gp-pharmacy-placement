@@ -33,6 +33,8 @@ export interface D1UserRow {
   rollNo: string | null;
   isActive: number;
   totpEnabled: number;
+  totpSecret?: string | null;
+  totpRecoveryHashes?: string | null;
 }
 
 export function randomId(): string {
@@ -135,6 +137,15 @@ export function cookieHeader(name: string, value: string, maxAgeSec: number, isH
 }
 
 export function userPublic(u: D1UserRow) {
+  let recoveryRemaining = 0;
+  if (u.totpEnabled && u.totpRecoveryHashes) {
+    try {
+      const arr = JSON.parse(u.totpRecoveryHashes) as unknown;
+      if (Array.isArray(arr)) recoveryRemaining = arr.length;
+    } catch {
+      recoveryRemaining = 0;
+    }
+  }
   return {
     id: u.id,
     email: u.email,
@@ -148,6 +159,126 @@ export function userPublic(u: D1UserRow) {
     mustChangePassword: Boolean(u.mustChangePassword),
     totpEnabled: Boolean(u.totpEnabled),
     totpRequired: false,
-    totpRecoveryRemaining: 0,
+    totpRecoveryRemaining: recoveryRemaining,
   };
+}
+
+const BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+export function generateTotpSecret(bytesLen = 20): string {
+  const bytes = new Uint8Array(bytesLen);
+  crypto.getRandomValues(bytes);
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return out;
+}
+
+function base32Decode(str: string): Uint8Array {
+  const clean = str.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx < 0) continue;
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(out);
+}
+
+async function hotp(secret: string, counter: number): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    base32Decode(secret),
+    { name: "HMAC", hash: "SHA-1" },
+    false,
+    ["sign"]
+  );
+  const buf = new ArrayBuffer(8);
+  const view = new DataView(buf);
+  view.setUint32(0, Math.floor(counter / 0x100000000));
+  view.setUint32(4, counter >>> 0);
+  const hmac = new Uint8Array(await crypto.subtle.sign("HMAC", key, buf));
+  const offset = hmac[hmac.length - 1]! & 0x0f;
+  const code =
+    ((hmac[offset]! & 0x7f) << 24) |
+    ((hmac[offset + 1]! & 0xff) << 16) |
+    ((hmac[offset + 2]! & 0xff) << 8) |
+    (hmac[offset + 3]! & 0xff);
+  return String(code % 1_000_000).padStart(6, "0");
+}
+
+export async function verifyTotpCode(secret: string, code: string): Promise<boolean> {
+  const clean = code.replace(/\s+/g, "");
+  if (!/^\d{6}$/.test(clean)) return false;
+  const step = Math.floor(Date.now() / 30_000);
+  for (const delta of [-1, 0, 1]) {
+    if ((await hotp(secret, step + delta)) === clean) return true;
+  }
+  return false;
+}
+
+export function generateRecoveryCodes(count = 8): string[] {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const codes: string[] = [];
+  for (let i = 0; i < count; i++) {
+    const buf = new Uint8Array(8);
+    crypto.getRandomValues(buf);
+    const s = Array.from(buf, (b) => chars[b % chars.length]).join("");
+    codes.push(`${s.slice(0, 4)}-${s.slice(4)}`);
+  }
+  return codes;
+}
+
+function getEdgeCache(): Cache | null {
+  try {
+    return (caches as unknown as { default?: Cache }).default ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export async function cachedJson(
+  cacheKey: string,
+  ttlSec: number,
+  producer: () => Promise<unknown>
+): Promise<Response> {
+  const cache = getEdgeCache();
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+  const data = await producer();
+  const res = new Response(JSON.stringify(data), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": `public, max-age=${ttlSec}`,
+    },
+  });
+  if (cache) {
+    await cache.put(cacheKey, res.clone());
+  }
+  return res;
+}
+
+export async function purgeEdgeCache(keys: string[]): Promise<void> {
+  const cache = getEdgeCache();
+  if (!cache) return;
+  await Promise.all(keys.map((k) => cache.delete(k).catch(() => false)));
 }

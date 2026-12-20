@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { Link, useParams } from "react-router-dom";
 import { BulkQuestionUpload } from "@/components/BulkQuestionUpload";
 import { DashboardShell } from "@/components/DashboardShell";
+import { PaginationBar, type PaginationInfo } from "@/components/PaginationBar";
 import { api, downloadCsvFromUrl } from "@/lib/api";
 import { adminSidebarNav, staffSidebarNav } from "@/lib/dashboardNav";
 import type { QuestionDifficulty, QuestionInput } from "@/types";
@@ -73,6 +74,9 @@ export function QuestionBankDetailPage({ role }: QuestionBankDetailPageProps) {
       ? "/dashboard/admin/question-banks"
       : "/dashboard/staff/question-banks";
   const [bank, setBank] = useState<BankDetail | null>(null);
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+  const [pagination, setPagination] = useState<PaginationInfo | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [quality, setQuality] = useState<QualityReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,13 +108,17 @@ export function QuestionBankDetailPage({ role }: QuestionBankDetailPageProps) {
   const [bulkMarks, setBulkMarks] = useState("");
   const [bulkTags, setBulkTags] = useState("");
 
-  async function reload() {
+  async function reload(targetPage = page, targetLimit = limit) {
     if (!id) return;
     const [bankRes, catRes] = await Promise.all([
-      api<{ bank: BankDetail }>(`/api/question-banks/${id}`),
+      api<{
+        bank: BankDetail;
+        pagination?: PaginationInfo;
+      }>(`/api/question-banks/${id}?page=${targetPage}&limit=${targetLimit}`),
       api<{ categories: Category[] }>("/api/categories"),
     ]);
     setBank(bankRes.bank);
+    setPagination(bankRes.pagination ?? null);
     setCategories(catRes.categories);
     if (!categoryId && catRes.categories[0]) {
       setCategoryId(catRes.categories[0].id);
@@ -872,6 +880,19 @@ export function QuestionBankDetailPage({ role }: QuestionBankDetailPageProps) {
                   </tbody>
                 </table>
               )}
+              <PaginationBar
+                pagination={pagination}
+                label="questions"
+                onPageChange={(next) => {
+                  setPage(next);
+                  void reload(next, limit);
+                }}
+                onLimitChange={(nextLimit) => {
+                  setLimit(nextLimit);
+                  setPage(1);
+                  void reload(1, nextLimit);
+                }}
+              />
             </div>
           </section>
         </div>

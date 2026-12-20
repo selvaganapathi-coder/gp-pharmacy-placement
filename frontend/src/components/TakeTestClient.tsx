@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, apiUrl } from "@/lib/api";
-import { useExamShield } from "@/hooks/useExamShield";
+import { useAuth } from "@/context/AuthContext";
+import { useExamShield, type ExamViolationType } from "@/hooks/useExamShield";
 
 type Option = { id: string; text: string };
-type Question = { id: string; prompt: string; options: Option[]; topic?: string | null };
+type Question = {
+  id: string;
+  prompt: string;
+  options: Option[];
+  topic?: string | null;
+  timeLimitSec?: number | null;
+};
 
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"] as const;
 
@@ -26,6 +33,7 @@ export function TakeTestClient({
   attemptId,
   title,
   durationMin,
+  questionTimeSec = null,
   deadlineIso,
   serverNowIso,
   questions,
@@ -35,6 +43,7 @@ export function TakeTestClient({
   attemptId: string;
   title: string;
   durationMin: number;
+  questionTimeSec?: number | null;
   /** Server-authored deadline — never compute duration locally as authority. */
   deadlineIso: string;
   /** Optional server clock sample to reduce display skew (server still owns expiry). */
@@ -44,6 +53,7 @@ export function TakeTestClient({
   initialMarked?: string[];
 }) {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [answers, setAnswers] = useState<Record<string, string>>(initialAnswers);
   const [marked, setMarked] = useState<Set<string>>(
     () => new Set(initialMarked.filter(Boolean))
@@ -52,8 +62,10 @@ export function TakeTestClient({
   const [error, setError] = useState<string | null>(null);
   const [proctorWarn, setProctorWarn] = useState<string | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [timeWarn, setTimeWarn] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
+  const busy = pending || submitting;
   const [activeIndex, setActiveIndex] = useState(() =>
     firstUnansweredIndex(questions, initialAnswers)
   );
@@ -82,7 +94,52 @@ export function TakeTestClient({
   const remainingSec = Math.max(0, Math.floor((deadline - now) / 1000));
   const expired = remainingSec <= 0;
   const shieldOn = !expired && !pending;
-  const { veiled, fullscreen, enterFullscreen } = useExamShield(shieldOn);
+  const reportProctor = useCallback(
+    async (
+      event: "TAB_SWITCH" | "FULLSCREEN_EXIT" | ExamViolationType,
+      detail?: string
+    ) => {
+      if (expired || pending || autoSubmitStarted.current) return;
+      const nowTs = Date.now();
+      if (nowTs - lastProctorAt.current < 1500) return;
+      lastProctorAt.current = nowTs;
+      try {
+        const res = await api<{
+          ok: true;
+          tabSwitchCount: number;
+          fullscreenExitCount: number;
+          windowBlurCount?: number;
+          copyAttemptCount?: number;
+          ipChangeCount?: number;
+          proctorFlagged: boolean;
+          thresholds: { tabSwitch: number; fullscreenExit: number };
+        }>(`/api/student/attempts/${attemptId}/proctor`, {
+          method: "POST",
+          body: JSON.stringify({ event, detail }),
+        });
+        const label =
+          event === "TAB_SWITCH"
+            ? `Tab switch recorded (${res.tabSwitchCount}). Stay on this page during the exam.`
+            : event === "FULLSCREEN_EXIT"
+              ? `Fullscreen exit recorded (${res.fullscreenExitCount}). Stay in fullscreen mode.`
+              : event === "WINDOW_BLUR"
+                ? `Window focus lost (${res.windowBlurCount ?? 1}). Keep exam window active.`
+                : `Restricted action blocked & recorded (${event.replace(/_/g, " ").toLowerCase()}).`;
+        setProctorWarn(
+          res.proctorFlagged
+            ? `${label} This attempt is flagged for staff review.`
+            : label
+        );
+      } catch {
+        /* ignore network blips during exam */
+      }
+    },
+    [attemptId, expired, pending]
+  );
+
+  const { veiled, fullscreen, enterFullscreen } = useExamShield(shieldOn, (type, detail) => {
+    void reportProctor(type, detail);
+  });
 
   const answeredCount = questions.filter((q) => answers[q.id]).length;
   const markedCount = questions.filter((q) => marked.has(q.id)).length;
@@ -95,6 +152,31 @@ export function TakeTestClient({
   const progressPct = questions.length
     ? Math.round((answeredCount / questions.length) * 100)
     : 0;
+
+  const qLimitSec = current?.timeLimitSec ?? questionTimeSec ?? null;
+  const [qRemainingSec, setQRemainingSec] = useState<number | null>(() => qLimitSec);
+  const qTimedOutOnLast = qLimitSec != null && isLast && qRemainingSec === 0;
+
+  useEffect(() => {
+    setQRemainingSec(qLimitSec);
+  }, [activeIndex, qLimitSec]);
+
+  useEffect(() => {
+    if (qLimitSec == null || expired || pending) return;
+    const id = window.setInterval(() => {
+      setQRemainingSec((prev) => (prev == null ? null : Math.max(0, prev - 1)));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [activeIndex, qLimitSec, expired, pending]);
+
+  useEffect(() => {
+    if (qLimitSec == null || qRemainingSec !== 0 || expired || pending) return;
+    if (!isLast) {
+      // Auto-open next question when per-question timer expires (no auto-submit on last question)
+      setConfirmSubmit(false);
+      setActiveIndex((i) => Math.min(questions.length - 1, i + 1));
+    }
+  }, [qLimitSec, qRemainingSec, isLast, expired, pending, questions.length]);
 
   // Display-only ticker. Expiry is enforced by the API using attempt.endsAt.
   useEffect(() => {
@@ -116,39 +198,6 @@ export function TakeTestClient({
   useEffect(() => {
     questionPanelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [activeIndex]);
-
-  const reportProctor = useCallback(
-    async (event: "TAB_SWITCH" | "FULLSCREEN_EXIT") => {
-      if (expired || pending || autoSubmitStarted.current) return;
-      const nowTs = Date.now();
-      if (nowTs - lastProctorAt.current < 2500) return;
-      lastProctorAt.current = nowTs;
-      try {
-        const res = await api<{
-          ok: true;
-          tabSwitchCount: number;
-          fullscreenExitCount: number;
-          proctorFlagged: boolean;
-          thresholds: { tabSwitch: number; fullscreenExit: number };
-        }>(`/api/student/attempts/${attemptId}/proctor`, {
-          method: "POST",
-          body: JSON.stringify({ event }),
-        });
-        const label =
-          event === "TAB_SWITCH"
-            ? `Tab switch recorded (${res.tabSwitchCount}). Stay on this page during the exam.`
-            : `Fullscreen exit recorded (${res.fullscreenExitCount}). Prefer staying fullscreen.`;
-        setProctorWarn(
-          res.proctorFlagged
-            ? `${label} This attempt is flagged for staff review.`
-            : label
-        );
-      } catch {
-        /* ignore network blips during exam */
-      }
-    },
-    [attemptId, expired, pending]
-  );
 
   useEffect(() => {
     function onVisibility() {
@@ -221,16 +270,10 @@ export function TakeTestClient({
       if (autoSubmitStarted.current) return;
       autoSubmitStarted.current = true;
       setError(null);
-      setConfirmSubmit(false);
+      setSubmitting(true);
       startTransition(() => {
         void (async () => {
           try {
-            // Best-effort flush of last clicks / marks before scoring.
-            try {
-              await saveAnswers();
-            } catch {
-              /* submit still sends full answers map */
-            }
             await api<{
               ok: true;
               attemptId: string;
@@ -244,19 +287,27 @@ export function TakeTestClient({
                 auto: !!opts?.auto,
               }),
             });
+            setConfirmSubmit(false);
+            if (typeof document !== "undefined" && document.fullscreenElement) {
+              void document.exitFullscreen().catch(() => {});
+            }
             navigate("/dashboard/student", { replace: true });
-          } catch {
+          } catch (e) {
             autoSubmitStarted.current = false;
+            setSubmitting(false);
+            setConfirmSubmit(false);
             setError(
               opts?.auto
                 ? "Time is up but we could not submit automatically. Press Finish & submit to try again."
-                : "Could not submit. Check your connection and try again."
+                : e instanceof Error && e.message
+                  ? `Could not submit: ${e.message}`
+                  : "Could not submit. Check your connection and try again."
             );
           }
         })();
       });
     },
-    [attemptId, navigate, saveAnswers]
+    [attemptId, navigate]
   );
 
   useEffect(() => {
@@ -291,12 +342,13 @@ export function TakeTestClient({
   }, [expired, pending, flushBeacon]);
 
   function selectAnswer(questionId: string, optionId: string) {
+    if (qTimedOutOnLast) return;
     dirtyRef.current[questionId] = optionId;
     setAnswers((prev) => ({ ...prev, [questionId]: optionId }));
   }
 
   function selectByLetterIndex(letterIndex: number) {
-    if (!current || expired || pending) return;
+    if (!current || expired || pending || qTimedOutOnLast) return;
     const opt = current.options[letterIndex];
     if (opt) selectAnswer(current.id, opt.id);
   }
@@ -304,6 +356,7 @@ export function TakeTestClient({
   function goTo(index: number) {
     if (expired || pending) return;
     if (index < 0 || index >= questions.length) return;
+    if (qLimitSec != null && index < activeIndex) return;
     setConfirmSubmit(false);
     setActiveIndex(index);
   }
@@ -314,7 +367,7 @@ export function TakeTestClient({
   }
 
   function goPrev() {
-    if (expired || pending || isFirst) return;
+    if (expired || pending || isFirst || qLimitSec != null) return;
     goTo(activeIndex - 1);
   }
 
@@ -375,9 +428,38 @@ export function TakeTestClient({
   }
 
   const currentAnswered = !!answers[current.id];
+  const fullscreenRequired =
+    typeof document !== "undefined" &&
+    !!document.fullscreenEnabled &&
+    !fullscreen &&
+    !expired &&
+    !busy &&
+    !confirmSubmit;
+
+  const watermarkText = useMemo(
+    () =>
+      [
+        user?.name || "Student",
+        user?.rollNo ? `#${user.rollNo}` : null,
+        user?.email,
+        attemptId.slice(0, 8),
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    [user?.name, user?.rollNo, user?.email, attemptId]
+  );
 
   return (
     <div className="exam-stage">
+      {!expired ? (
+        <div className="exam-watermark" aria-hidden>
+          {Array.from({ length: 12 }).map((_, i) => (
+            <span key={i} className="exam-watermark__item">
+              {watermarkText}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {veiled ? (
         <div className="exam-veil" role="alert" aria-live="assertive">
           <div className="exam-veil__card">
@@ -387,6 +469,24 @@ export function TakeTestClient({
               Return to this tab and keep the window focused to continue. Leaving the exam is
               recorded.
             </p>
+          </div>
+        </div>
+      ) : fullscreenRequired ? (
+        <div className="exam-veil" role="alert" aria-live="assertive">
+          <div className="exam-veil__card">
+            <p className="exam-veil__kicker">Secure exam mode</p>
+            <h3 className="exam-veil__title">Fullscreen required</h3>
+            <p className="exam-veil__body">
+              This exam must be taken in fullscreen mode. Exiting fullscreen is recorded and may
+              flag your attempt for review.
+            </p>
+            <button
+              type="button"
+              className="btn-primary mt-4"
+              onClick={() => void enterFullscreen()}
+            >
+              Enter fullscreen to continue
+            </button>
           </div>
         </div>
       ) : null}
@@ -410,17 +510,38 @@ export function TakeTestClient({
                 : ""}
           </p>
         </div>
-        <div
-          className={`exam-top__timer ${urgent ? "is-urgent" : ""}`}
-          aria-live="polite"
-          aria-label={`Time left ${expired ? "0 minutes" : formatTime(remainingSec)}`}
-        >
-          <span className="exam-top__timer-label">Time</span>
-          <span className="exam-top__timer-value">
-            {expired ? "0:00" : formatTime(remainingSec)}
-          </span>
+        <div className="flex items-center gap-2">
+          {qLimitSec != null && qRemainingSec != null ? (
+            <div
+              className={`exam-top__timer ${qRemainingSec <= 10 && !expired ? "is-urgent" : ""}`}
+              aria-live="polite"
+              aria-label={`Question time left ${formatTime(qRemainingSec)}`}
+            >
+              <span className="exam-top__timer-label">Q{activeIndex + 1}</span>
+              <span className="exam-top__timer-value">{formatTime(qRemainingSec)}</span>
+            </div>
+          ) : null}
+          <div
+            className={`exam-top__timer ${urgent ? "is-urgent" : ""}`}
+            aria-live="polite"
+            aria-label={`Time left ${expired ? "0 minutes" : formatTime(remainingSec)}`}
+          >
+            <span className="exam-top__timer-label">Time</span>
+            <span className="exam-top__timer-value">
+              {expired ? "0:00" : formatTime(remainingSec)}
+            </span>
+          </div>
         </div>
       </header>
+
+      {qTimedOutOnLast && !expired ? (
+        <div className="exam-alert exam-alert--warn" role="status">
+          <p>
+            Time is up for this last question. Click <strong>Finish &amp; submit</strong> now, or
+            it will auto-submit at the exam end time.
+          </p>
+        </div>
+      ) : null}
 
       {!fullscreen && !expired ? (
         <div className="exam-alert exam-alert--secure">
@@ -600,7 +721,7 @@ export function TakeTestClient({
                 type="button"
                 className="exam-footer__btn exam-footer__btn--ghost"
                 onClick={() => setConfirmSubmit(false)}
-                disabled={pending}
+                disabled={busy}
               >
                 Go back
               </button>
@@ -608,9 +729,9 @@ export function TakeTestClient({
                 type="button"
                 className="exam-footer__btn exam-footer__btn--primary"
                 onClick={() => submit()}
-                disabled={pending}
+                disabled={busy}
               >
-                {pending ? "Sending…" : "Submit now"}
+                {busy ? "Sending…" : "Submit now"}
               </button>
             </div>
           </div>
@@ -635,22 +756,32 @@ export function TakeTestClient({
           {currentMarked ? "Unmark" : "Mark"}
         </button>
         {!isLast ? (
-          <button
-            type="button"
-            className="exam-bar__btn exam-bar__btn--go"
-            disabled={pending || expired || veiled}
-            onClick={goNext}
-          >
-            Next
-          </button>
+          <>
+            <button
+              type="button"
+              className="exam-bar__btn exam-bar__btn--go"
+              disabled={busy || expired || veiled}
+              onClick={goNext}
+            >
+              Next
+            </button>
+            <button
+              type="button"
+              className="exam-bar__btn exam-bar__btn--soft"
+              disabled={busy || expired || veiled}
+              onClick={openFinishConfirm}
+            >
+              {busy ? "…" : "Finish"}
+            </button>
+          </>
         ) : (
           <button
             type="button"
             className="exam-bar__btn exam-bar__btn--go"
-            disabled={pending || expired || veiled}
+            disabled={busy || expired || veiled}
             onClick={openFinishConfirm}
           >
-            {pending ? "…" : "Finish"}
+            {busy ? "…" : "Finish"}
           </button>
         )}
       </nav>

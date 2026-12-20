@@ -23,6 +23,7 @@ type AssignedTest = {
     startedAt: string;
     submittedAt: string | null;
     score: number | null;
+    retakeAllowed?: boolean;
   } | null;
 };
 
@@ -351,6 +352,33 @@ export function PersonTestsSection({
   const [data, setData] = useState<PersonTestsPayload | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retakeBusyId, setRetakeBusyId] = useState<string | null>(null);
+
+  async function toggleRetake(testId: string, allow: boolean) {
+    setRetakeBusyId(testId);
+    try {
+      await api(`/api/admin/tests/${testId}/students/${userId}/allow-retake`, {
+        method: "POST",
+        body: JSON.stringify({ allow }),
+      });
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              assignedTests: prev.assignedTests.map((t) =>
+                t.id === testId && t.latestAttempt
+                  ? { ...t, latestAttempt: { ...t.latestAttempt, retakeAllowed: allow } }
+                  : t
+              ),
+            }
+          : prev
+      );
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not update retake permission.");
+    } finally {
+      setRetakeBusyId(null);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -606,6 +634,26 @@ export function PersonTestsSection({
                           >
                             {st.label}
                           </span>
+                          {t.latestAttempt?.submittedAt ? (
+                            <button
+                              type="button"
+                              disabled={retakeBusyId === t.id}
+                              onClick={() =>
+                                void toggleRetake(t.id, !t.latestAttempt?.retakeAllowed)
+                              }
+                              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                                t.latestAttempt.retakeAllowed
+                                  ? "border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200"
+                                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              {retakeBusyId === t.id
+                                ? "…"
+                                : t.latestAttempt.retakeAllowed
+                                  ? "Retake allowed"
+                                  : "Allow retake"}
+                            </button>
+                          ) : null}
                           <Link
                             to={`/dashboard/admin/tests/${t.id}`}
                             className="rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-sky-50"
@@ -763,6 +811,26 @@ export function PersonTestsSection({
                           <span className="rounded-lg bg-sky-50 px-2 py-1 text-[11px] font-semibold tabular-nums text-sky-950 ring-1 ring-sky-100">
                             {t.attemptCount} attempt{t.attemptCount === 1 ? "" : "s"}
                           </span>
+                          {t.latestAttempt?.submittedAt ? (
+                            <button
+                              type="button"
+                              disabled={retakeBusyId === t.id}
+                              onClick={() =>
+                                void toggleRetake(t.id, !t.latestAttempt?.retakeAllowed)
+                              }
+                              className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                                t.latestAttempt.retakeAllowed
+                                  ? "border-amber-400 bg-amber-100 text-amber-950 hover:bg-amber-200"
+                                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                              }`}
+                            >
+                              {retakeBusyId === t.id
+                                ? "…"
+                                : t.latestAttempt.retakeAllowed
+                                  ? "Retake allowed"
+                                  : "Allow retake"}
+                            </button>
+                          ) : null}
                           <Link
                             to={`/dashboard/admin/tests/${t.id}`}
                             className="rounded-lg border border-sky-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-sky-50"

@@ -1,45 +1,48 @@
+import { Suspense, lazy } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { RequireAuth, RequireRoles } from "@/components/Guard";
 import { HomeRedirect } from "@/pages/HomeRedirect";
 import { LoginPage } from "@/pages/LoginPage";
-import { ForgotPasswordPage } from "@/pages/ForgotPasswordPage";
-import { ResetPasswordPage } from "@/pages/ResetPasswordPage";
-import { ChangePasswordPage } from "@/pages/ChangePasswordPage";
 import { DashboardRedirect } from "@/pages/DashboardRedirect";
-import { StudentDashboard } from "@/pages/StudentDashboard";
-import { StudentTestPage } from "@/pages/StudentTestPage";
-import { StudentTestResultPage } from "@/pages/StudentTestResultPage";
-import { StudentResultsPage } from "@/pages/StudentResultsPage";
-import { StudentTestsPage } from "@/pages/StudentTestsPage";
-import { StudentPracticePage } from "@/pages/StudentPracticePage";
-import { StudentSelfAssessPage } from "@/pages/StudentSelfAssessPage";
-import { StaffDashboard } from "@/pages/StaffDashboard";
-import { StaffNewTestPage } from "@/pages/StaffNewTestPage";
-import { StaffTestsPage } from "@/pages/StaffTestsPage";
-import { StaffTestResultsPage } from "@/pages/StaffTestResultsPage";
-import { StaffAttemptReviewPage } from "@/pages/StaffAttemptReviewPage";
-import { LeaderboardPage } from "@/pages/LeaderboardPage";
-import { StaffTestViewPage } from "@/pages/StaffTestViewPage";
-import { StaffTestEditPage } from "@/pages/StaffTestEditPage";
-import { StaffStudentsPage } from "@/pages/StaffStudentsPage";
-import { StaffStudentDetailPage } from "@/pages/StaffStudentDetailPage";
-import { ResultsByTestPage } from "@/pages/ResultsByTestPage";
-import { AdminDashboard } from "@/pages/AdminDashboard";
-import { AdminNewTestPage } from "@/pages/AdminNewTestPage";
-import { AdminPersonPage } from "@/pages/AdminPersonPage";
-import { AdminSettingsPage } from "@/pages/AdminSettingsPage";
-import { AnalyticsPage } from "@/pages/AnalyticsPage";
-import { QuestionBanksPage } from "@/pages/QuestionBanksPage";
-import { QuestionBankDetailPage } from "@/pages/QuestionBankDetailPage";
-import {
-  SkillMasterPage,
-  SkillCategoryDetailPage,
-} from "@/modules/skill-assessment";
+
+const ForgotPasswordPage = lazy(() => import("@/pages/ForgotPasswordPage").then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import("@/pages/ResetPasswordPage").then((m) => ({ default: m.ResetPasswordPage })));
+const ChangePasswordPage = lazy(() => import("@/pages/ChangePasswordPage").then((m) => ({ default: m.ChangePasswordPage })));
+const StudentDashboard = lazy(() => import("@/pages/StudentDashboard").then((m) => ({ default: m.StudentDashboard })));
+const StudentTestPage = lazy(() => import("@/pages/StudentTestPage").then((m) => ({ default: m.StudentTestPage })));
+const StudentTestResultPage = lazy(() => import("@/pages/StudentTestResultPage").then((m) => ({ default: m.StudentTestResultPage })));
+const StudentResultsPage = lazy(() => import("@/pages/StudentResultsPage").then((m) => ({ default: m.StudentResultsPage })));
+const StudentTestsPage = lazy(() => import("@/pages/StudentTestsPage").then((m) => ({ default: m.StudentTestsPage })));
+const StudentPracticePage = lazy(() => import("@/pages/StudentPracticePage").then((m) => ({ default: m.StudentPracticePage })));
+const StudentSelfAssessPage = lazy(() => import("@/pages/StudentSelfAssessPage").then((m) => ({ default: m.StudentSelfAssessPage })));
+const StaffDashboard = lazy(() => import("@/pages/StaffDashboard").then((m) => ({ default: m.StaffDashboard })));
+const StaffNewTestPage = lazy(() => import("@/pages/StaffNewTestPage").then((m) => ({ default: m.StaffNewTestPage })));
+const StaffTestsPage = lazy(() => import("@/pages/StaffTestsPage").then((m) => ({ default: m.StaffTestsPage })));
+const StaffTestResultsPage = lazy(() => import("@/pages/StaffTestResultsPage").then((m) => ({ default: m.StaffTestResultsPage })));
+const StaffAttemptReviewPage = lazy(() => import("@/pages/StaffAttemptReviewPage").then((m) => ({ default: m.StaffAttemptReviewPage })));
+const LeaderboardPage = lazy(() => import("@/pages/LeaderboardPage").then((m) => ({ default: m.LeaderboardPage })));
+const StaffTestViewPage = lazy(() => import("@/pages/StaffTestViewPage").then((m) => ({ default: m.StaffTestViewPage })));
+const StaffTestEditPage = lazy(() => import("@/pages/StaffTestEditPage").then((m) => ({ default: m.StaffTestEditPage })));
+const StaffStudentsPage = lazy(() => import("@/pages/StaffStudentsPage").then((m) => ({ default: m.StaffStudentsPage })));
+const StaffStudentDetailPage = lazy(() => import("@/pages/StaffStudentDetailPage").then((m) => ({ default: m.StaffStudentDetailPage })));
+const ResultsByTestPage = lazy(() => import("@/pages/ResultsByTestPage").then((m) => ({ default: m.ResultsByTestPage })));
+const AdminDashboard = lazy(() => import("@/pages/AdminDashboard").then((m) => ({ default: m.AdminDashboard })));
+const AdminNewTestPage = lazy(() => import("@/pages/AdminNewTestPage").then((m) => ({ default: m.AdminNewTestPage })));
+const AdminPersonPage = lazy(() => import("@/pages/AdminPersonPage").then((m) => ({ default: m.AdminPersonPage })));
+const AdminSettingsPage = lazy(() => import("@/pages/AdminSettingsPage").then((m) => ({ default: m.AdminSettingsPage })));
+const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage })));
+const QuestionBanksPage = lazy(() => import("@/pages/QuestionBanksPage").then((m) => ({ default: m.QuestionBanksPage })));
+const QuestionBankDetailPage = lazy(() => import("@/pages/QuestionBankDetailPage").then((m) => ({ default: m.QuestionBankDetailPage })));
+const LiveTrackingPage = lazy(() => import("@/pages/LiveTrackingPage").then((m) => ({ default: m.LiveTrackingPage })));
+const LiveStudentDetailPage = lazy(() => import("@/pages/LiveStudentDetailPage").then((m) => ({ default: m.LiveStudentDetailPage })));
+const SkillMasterPage = lazy(() => import("@/modules/skill-assessment").then((m) => ({ default: m.SkillMasterPage })));
+const SkillCategoryDetailPage = lazy(() => import("@/modules/skill-assessment").then((m) => ({ default: m.SkillCategoryDetailPage })));
 
 export default function App() {
   return (
     <AuthProvider>
+      <Suspense fallback={<div className="flex min-h-screen items-center justify-center text-sm text-slate-500">Loading…</div>}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
@@ -227,6 +230,26 @@ export default function App() {
             <RequireAuth>
               <RequireRoles roles={["STAFF"]}>
                 <StaffTestResultsPage />
+              </RequireRoles>
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/dashboard/staff/tests/:id/live"
+          element={
+            <RequireAuth>
+              <RequireRoles roles={["STAFF"]}>
+                <LiveTrackingPage role="staff" />
+              </RequireRoles>
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/dashboard/staff/tests/:id/live/students/:userId"
+          element={
+            <RequireAuth>
+              <RequireRoles roles={["STAFF"]}>
+                <LiveStudentDetailPage role="staff" />
               </RequireRoles>
             </RequireAuth>
           }
@@ -428,6 +451,26 @@ export default function App() {
           }
         />
         <Route
+          path="/dashboard/admin/tests/:id/live"
+          element={
+            <RequireAuth>
+              <RequireRoles roles={["ADMIN"]}>
+                <LiveTrackingPage role="admin" />
+              </RequireRoles>
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/dashboard/admin/tests/:id/live/students/:userId"
+          element={
+            <RequireAuth>
+              <RequireRoles roles={["ADMIN"]}>
+                <LiveStudentDetailPage role="admin" />
+              </RequireRoles>
+            </RequireAuth>
+          }
+        />
+        <Route
           path="/dashboard/admin/tests/:id/attempts/:attemptId"
           element={
             <RequireAuth>
@@ -459,6 +502,7 @@ export default function App() {
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
+      </Suspense>
     </AuthProvider>
   );
 }

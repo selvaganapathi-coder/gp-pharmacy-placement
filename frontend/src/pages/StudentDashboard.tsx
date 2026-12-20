@@ -36,6 +36,7 @@ type TestRow = {
   assessmentType?: string;
   maxScore?: number;
   resultsPublished?: boolean;
+  allowRetake?: boolean;
   resultsAutoReleaseAt?: string | null;
   availableUntil?: string | null;
   availableFrom: string | null;
@@ -45,6 +46,7 @@ type TestRow = {
     submittedAt: string | null;
     score: number | null;
     startedAt: string;
+    retakeAllowed?: boolean;
   } | null;
   windowStatus: "open";
 };
@@ -467,6 +469,11 @@ export function StudentDashboard() {
                         ) : null}
                       </div>
                       <div className="student-zoho__row-actions">
+                        {submitted && t.latestAttempt?.retakeAllowed && mcq ? (
+                          <Link to={startHref(t)} className="btn-primary !min-h-9">
+                            Retake
+                          </Link>
+                        ) : null}
                         {submitted && t.latestAttempt && t.resultsPublished ? (
                           <Link
                             to={`/dashboard/student/attempts/${t.latestAttempt.id}/result`}

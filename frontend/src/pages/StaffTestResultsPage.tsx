@@ -33,6 +33,7 @@ type AttemptRow = {
   tabSwitchCount?: number;
   fullscreenExitCount?: number;
   proctorFlagged?: boolean;
+  retakeAllowed?: boolean;
   user: {
     name: string;
     email: string;
@@ -1357,13 +1358,53 @@ export function StaffTestResultsPage({ role = "staff" }: StaffTestResultsPagePro
               Full profile
             </Link>
             {selectedAttempt ? (
-              <button
-                type="button"
-                className="results-page__cta"
-                onClick={() => void openReview(selectedAttempt)}
-              >
-                {mcq ? "View answers" : "View attempt"}
-              </button>
+              <>
+                {role === "admin" && selectedAttempt.submittedAt ? (
+                  <button
+                    type="button"
+                    className={`results-page__ghost ${
+                      selectedAttempt.retakeAllowed
+                        ? "!border-amber-400 !bg-amber-100 !text-amber-950"
+                        : ""
+                    }`}
+                    onClick={() => {
+                      const next = !selectedAttempt.retakeAllowed;
+                      void api(
+                        `/api/admin/tests/${id}/students/${selectedAttempt.userId}/allow-retake`,
+                        {
+                          method: "POST",
+                          body: JSON.stringify({ allow: next }),
+                        }
+                      ).then(() => {
+                        setSelectedAttempt((prev) =>
+                          prev ? { ...prev, retakeAllowed: next } : prev
+                        );
+                        setAttempts((prev) =>
+                          prev.map((a) =>
+                            a.id === selectedAttempt.id
+                              ? { ...a, retakeAllowed: next }
+                              : a
+                          )
+                        );
+                        setMessage(
+                          next
+                            ? `Retake allowed for ${selectedAttempt.user.name}.`
+                            : `Retake revoked for ${selectedAttempt.user.name}.`
+                        );
+                      });
+                    }}
+                  >
+                    {selectedAttempt.retakeAllowed ? "Retake allowed" : "Allow retake"}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="results-page__cta"
+                  onClick={() => void openReview(selectedAttempt)}
+                >
+                  {mcq ? "View answers" : "View attempt"}
+                </button>
+              </>
             ) : null}
           </>
         }

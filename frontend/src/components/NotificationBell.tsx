@@ -23,7 +23,7 @@ export type NotificationItem = {
 
 type RoleMode = "staff" | "admin" | "student";
 
-const POLL_MS = 60_000;
+const POLL_MS = 120_000;
 
 function endpointFor(role: RoleMode): string {
   if (role === "admin") return "/api/admin/notifications";
@@ -84,10 +84,25 @@ export function NotificationBell({ role }: { role: RoleMode }) {
   }, [role, department]);
 
   useEffect(() => {
+    // Admin and staff notification endpoints currently return empty lists; avoid polling D1 every minute.
+    if (role !== "student") {
+      setItems([]);
+      setLoaded(true);
+      return;
+    }
     void load();
-    const id = window.setInterval(() => void load(), POLL_MS);
-    return () => window.clearInterval(id);
-  }, [load]);
+    const id = window.setInterval(() => {
+      if (!document.hidden) void load();
+    }, POLL_MS);
+    const onVis = () => {
+      if (!document.hidden) void load();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [load, role]);
 
   useEffect(() => {
     if (!open) return;

@@ -1,5 +1,11 @@
-import { type D1UserRow, hashPassword, randomId } from "./auth";
-import { type D1Db, isStaffOrAdmin } from "./phase2";
+import { cachedJson, type D1UserRow, hashPassword, purgeEdgeCache, randomId } from "./auth";
+import { type D1Db, type D1PreparedStatement, isStaffOrAdmin } from "./phase2";
+
+async function runBatched(db: D1Db, stmts: D1PreparedStatement[], chunkSize = 50): Promise<void> {
+  for (let i = 0; i < stmts.length; i += chunkSize) {
+    await db.batch(stmts.slice(i, i + chunkSize));
+  }
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -44,10 +50,12 @@ export async function handlePhase3Routes(
 
   // --- Categories ---
   if (pathname === "/api/categories" && method === "GET") {
-    const rows = await db
-      .prepare(`SELECT * FROM QuestionCategory WHERE active = 1 ORDER BY sortOrder ASC, name ASC`)
-      .all<Record<string, unknown>>();
-    return json({ categories: rows.results });
+    return cachedJson(`${url.origin}/__cache/categories`, 300, async () => {
+      const rows = await db
+        .prepare(`SELECT id, name, description, parentId, sortOrder, active FROM QuestionCategory WHERE active = 1 ORDER BY sortOrder ASC, name ASC`)
+        .all<Record<string, unknown>>();
+      return { categories: rows.results };
+    });
   }
 
   if (pathname === "/api/categories" && method === "POST") {
@@ -60,6 +68,7 @@ export async function handlePhase3Routes(
       .prepare(`INSERT INTO QuestionCategory (id, name, description, parentId, sortOrder, active, createdAt) VALUES (?, ?, ?, ?, 0, 1, CURRENT_TIMESTAMP)`)
       .bind(id, name, body.description ?? null, body.parentId ?? null)
       .run();
+    await purgeEdgeCache([`${url.origin}/__cache/categories`]);
     return json({ category: { id, name, description: body.description ?? null, parentId: body.parentId ?? null, active: true } }, 201);
   }
 
@@ -118,11 +127,26 @@ export async function handlePhase3Routes(
 
     if (sub === "export.csv" && method === "GET") {
       const qRows = await db.prepare(`SELECT * FROM BankQuestion WHERE bankId = ? ORDER BY createdAt ASC`).bind(bankId).all<Record<string, unknown>>();
+      const allOpts = await db
+        .prepare(
+          `SELECT bo.questionId, bo.text, bo.isCorrect
+           FROM BankOption bo
+           JOIN BankQuestion bq ON bq.id = bo.questionId
+           WHERE bq.bankId = ?`
+        )
+        .bind(bankId)
+        .all<{ questionId: string; text: string; isCorrect: number }>();
+      const optsByQ = new Map<string, { text: string; isCorrect: number }[]>();
+      for (const o of allOpts.results) {
+        const list = optsByQ.get(o.questionId) ?? [];
+        list.push({ text: o.text, isCorrect: o.isCorrect });
+        optsByQ.set(o.questionId, list);
+      }
       const lines = ["Prompt,Option A,Option B,Option C,Option D,Correct,Difficulty,Marks,Topic"];
       for (const q of qRows.results) {
-        const opts = await db.prepare(`SELECT text, isCorrect FROM BankOption WHERE questionId = ?`).bind(q.id).all<{ text: string; isCorrect: number }>();
-        const texts = [0, 1, 2, 3].map((idx) => `"${String(opts.results[idx]?.text ?? "").replace(/"/g, '""')}"`);
-        const corrIdx = opts.results.findIndex((o) => o.isCorrect === 1);
+        const optList = optsByQ.get(String(q.id)) ?? [];
+        const texts = [0, 1, 2, 3].map((idx) => `"${String(optList[idx]?.text ?? "").replace(/"/g, '""')}"`);
+        const corrIdx = optList.findIndex((o) => o.isCorrect === 1);
         const corrLetter = corrIdx >= 0 ? String.fromCharCode(65 + corrIdx) : "A";
         lines.push([
           `"${String(q.prompt ?? "").replace(/"/g, '""')}"`,
@@ -145,45 +169,47 @@ export async function handlePhase3Routes(
       const body = await readJson<{ ids?: string[]; patch?: Record<string, unknown> }>(request);
       const ids = Array.isArray(body.ids) ? body.ids : [];
       const patch = body.patch ?? {};
-      let updated = 0;
+      const stmts: D1PreparedStatement[] = [];
       for (const qid of ids) {
         if (typeof patch.status === "string") {
-          await db.prepare(`UPDATE BankQuestion SET status = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.status, qid, bankId).run();
+          stmts.push(db.prepare(`UPDATE BankQuestion SET status = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.status, qid, bankId));
         }
         if (typeof patch.difficulty === "string") {
-          await db.prepare(`UPDATE BankQuestion SET difficulty = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.difficulty, qid, bankId).run();
+          stmts.push(db.prepare(`UPDATE BankQuestion SET difficulty = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(patch.difficulty, qid, bankId));
         }
         if (patch.marks != null) {
-          await db.prepare(`UPDATE BankQuestion SET marks = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(Number(patch.marks), qid, bankId).run();
+          stmts.push(db.prepare(`UPDATE BankQuestion SET marks = ?, updatedAt = CURRENT_TIMESTAMP WHERE id = ? AND bankId = ?`).bind(Number(patch.marks), qid, bankId));
         }
-        updated++;
       }
-      return json({ updated });
+      if (stmts.length) await runBatched(db, stmts);
+      return json({ updated: ids.length });
     }
 
     if (sub === "questions" && method === "POST") {
       const body = await readJson<{ questions?: Record<string, unknown>[]; prompt?: string; options?: unknown[]; correctIndex?: number }>(request);
       const list = Array.isArray(body.questions) ? body.questions : body.prompt ? [body as Record<string, unknown>] : [];
+      const stmts: D1PreparedStatement[] = [];
       for (const q of list) {
         const qId = randomId();
-        await db
-          .prepare(
-            `INSERT INTO BankQuestion (id, bankId, prompt, questionType, categoryId, subCategory, difficulty, marks, explanation, tags, status, createdById, createdAt, updatedAt)
-             VALUES (?, ?, ?, 'SINGLE_MCQ', ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
-          )
-          .bind(
-            qId,
-            bankId,
-            String(q.prompt ?? ""),
-            q.categoryId ?? null,
-            q.topic ?? null,
-            q.difficulty ?? null,
-            Number(q.marks ?? 1),
-            q.explanation ?? null,
-            q.tags ?? null,
-            user.id
-          )
-          .run();
+        stmts.push(
+          db
+            .prepare(
+              `INSERT INTO BankQuestion (id, bankId, prompt, questionType, categoryId, subCategory, difficulty, marks, explanation, tags, status, createdById, createdAt, updatedAt)
+               VALUES (?, ?, ?, 'SINGLE_MCQ', ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+            )
+            .bind(
+              qId,
+              bankId,
+              String(q.prompt ?? ""),
+              q.categoryId ?? null,
+              q.topic ?? null,
+              q.difficulty ?? null,
+              Number(q.marks ?? 1),
+              q.explanation ?? null,
+              q.tags ?? null,
+              user.id
+            )
+        );
         const opts = Array.isArray(q.options) ? q.options : [];
         const correctIdx = Number(q.correctIndex ?? 0);
         for (let i = 0; i < opts.length; i++) {
@@ -193,12 +219,14 @@ export async function handlePhase3Routes(
             typeof raw === "object" && raw !== null && "isCorrect" in raw
               ? Boolean((raw as { isCorrect?: boolean }).isCorrect)
               : i === correctIdx;
-          await db
-            .prepare(`INSERT INTO BankOption (id, questionId, text, isCorrect) VALUES (?, ?, ?, ?)`)
-            .bind(randomId(), qId, text, isCorrect ? 1 : 0)
-            .run();
+          stmts.push(
+            db
+              .prepare(`INSERT INTO BankOption (id, questionId, text, isCorrect) VALUES (?, ?, ?, ?)`)
+              .bind(randomId(), qId, text, isCorrect ? 1 : 0)
+          );
         }
       }
+      if (stmts.length) await runBatched(db, stmts);
       return json({ ok: true, count: list.length }, 201);
     }
 
@@ -211,13 +239,71 @@ export async function handlePhase3Routes(
     if (!sub && method === "GET") {
       const bank = await db.prepare(`SELECT * FROM QuestionBank WHERE id = ? LIMIT 1`).bind(bankId).first<Record<string, unknown>>();
       if (!bank) return json({ error: "Question bank not found" }, 404);
-      const qRows = await db.prepare(`SELECT * FROM BankQuestion WHERE bankId = ? ORDER BY createdAt DESC`).bind(bankId).all<Record<string, unknown>>();
-      const questions = [];
-      for (const q of qRows.results) {
-        const opts = await db.prepare(`SELECT id, text, isCorrect FROM BankOption WHERE questionId = ?`).bind(q.id).all<{ id: string; text: string; isCorrect: number }>();
-        questions.push({ ...q, options: opts.results.map((o) => ({ ...o, isCorrect: Boolean(o.isCorrect) })) });
+
+      const pageParam = Number(url.searchParams.get("page") ?? 0);
+      const limitParam = Number(url.searchParams.get("limit") ?? 0);
+      const search = (url.searchParams.get("search") ?? "").trim();
+      const diffFilter = (url.searchParams.get("difficulty") ?? "").trim();
+      const statusFilter = (url.searchParams.get("status") ?? "").trim();
+
+      let whereSql = `WHERE bankId = ?`;
+      const whereBinds: unknown[] = [bankId];
+      if (search) {
+        whereSql += ` AND (prompt LIKE ? OR subCategory LIKE ?)`;
+        whereBinds.push(`%${search}%`, `%${search}%`);
       }
-      return json({ bank: { ...bank, questions } });
+      if (diffFilter) {
+        whereSql += ` AND difficulty = ?`;
+        whereBinds.push(diffFilter);
+      }
+      if (statusFilter && statusFilter !== "ALL") {
+        whereSql += ` AND status = ?`;
+        whereBinds.push(statusFilter);
+      }
+
+      const countRow = await db
+        .prepare(`SELECT COUNT(*) AS c FROM BankQuestion ${whereSql}`)
+        .bind(...whereBinds)
+        .first<{ c: number }>();
+      const totalQuestions = Number(countRow?.c ?? 0);
+
+      const usePagination = pageParam > 0 || limitParam > 0;
+      const limit = usePagination ? Math.min(200, Math.max(1, limitParam || 25)) : 200;
+      const page = usePagination ? Math.max(1, pageParam || 1) : 1;
+      const offset = (page - 1) * limit;
+
+      const qRows = await db
+        .prepare(`SELECT * FROM BankQuestion ${whereSql} ORDER BY createdAt DESC LIMIT ? OFFSET ?`)
+        .bind(...whereBinds, limit, offset)
+        .all<Record<string, unknown>>();
+
+      const optsByQ = new Map<string, { id: string; text: string; isCorrect: boolean }[]>();
+      if (qRows.results.length > 0) {
+        const qIds = qRows.results.map((q) => String(q.id));
+        const placeholders = qIds.map(() => "?").join(",");
+        const allOpts = await db
+          .prepare(`SELECT id, questionId, text, isCorrect FROM BankOption WHERE questionId IN (${placeholders})`)
+          .bind(...qIds)
+          .all<{ id: string; questionId: string; text: string; isCorrect: number }>();
+        for (const o of allOpts.results) {
+          const list = optsByQ.get(o.questionId) ?? [];
+          list.push({ id: o.id, text: o.text, isCorrect: Boolean(o.isCorrect) });
+          optsByQ.set(o.questionId, list);
+        }
+      }
+      const questions = qRows.results.map((q) => ({
+        ...q,
+        options: optsByQ.get(String(q.id)) ?? [],
+      }));
+      return json({
+        bank: { ...bank, questions },
+        pagination: {
+          page,
+          limit,
+          total: totalQuestions,
+          totalPages: Math.max(1, Math.ceil(totalQuestions / limit)),
+        },
+      });
     }
 
     if (!sub && method === "PATCH") {
@@ -242,96 +328,135 @@ export async function handlePhase3Routes(
     method === "GET"
   ) {
     const scope = url.searchParams.get("scope") || "overall";
-    const attempts = await db
-      .prepare(
-        `SELECT a.userId, a.percentage, u.name, u.email, u.rollNo, u.program, u.level, u.section
-         FROM TestAttempt a
-         JOIN User u ON u.id = a.userId
-         JOIN Test t ON t.id = a.testId
-         WHERE a.status IN ('SUBMITTED', 'AUTO_SUBMITTED') AND a.percentage IS NOT NULL AND t.resultsPublished = 1`
-      )
-      .all<Record<string, unknown>>();
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") ?? 100)));
+    const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+    const offset = (page - 1) * limit;
 
-    const byUser = new Map<string, { user: Record<string, unknown>; pcts: number[] }>();
-    for (const r of attempts.results) {
-      const uid = String(r.userId);
-      const entry = byUser.get(uid) ?? { user: r, pcts: [] };
-      entry.pcts.push(Number(r.percentage ?? 0));
-      byUser.set(uid, entry);
-    }
-    const rows = Array.from(byUser.entries())
-      .map(([userId, { user: u, pcts }]) => ({
-        rank: 0,
-        userId,
-        name: String(u.name ?? ""),
-        email: String(u.email ?? ""),
-        rollNo: (u.rollNo as string | null) ?? null,
-        classLabel: formatClassLabel(u),
-        averagePercent: Math.round((pcts.reduce((s, p) => s + p, 0) / pcts.length) * 10) / 10,
-        bestPercent: Math.round(Math.max(...pcts) * 10) / 10,
-        scoredTests: pcts.length,
-        section: (u.section as string | null) ?? null,
-      }))
-      .sort((a, b) => b.averagePercent - a.averagePercent)
-      .map((r, idx) => ({ ...r, rank: idx + 1 }));
+    const [aggRows, countRow] = await Promise.all([
+      db
+        .prepare(
+          `SELECT a.userId, u.name, u.email, u.rollNo, u.program, u.level, u.section,
+                  COUNT(*) AS scoredTests,
+                  ROUND(AVG(a.percentage), 1) AS averagePercent,
+                  ROUND(MAX(a.percentage), 1) AS bestPercent
+           FROM TestAttempt a
+           JOIN User u ON u.id = a.userId
+           JOIN Test t ON t.id = a.testId
+           WHERE a.status IN ('SUBMITTED', 'AUTO_SUBMITTED') AND a.percentage IS NOT NULL AND t.resultsPublished = 1
+           GROUP BY a.userId
+           ORDER BY averagePercent DESC
+           LIMIT ? OFFSET ?`
+        )
+        .bind(limit, offset)
+        .all<Record<string, unknown>>(),
+      db
+        .prepare(
+          `SELECT COUNT(DISTINCT a.userId) AS c
+           FROM TestAttempt a
+           JOIN Test t ON t.id = a.testId
+           WHERE a.status IN ('SUBMITTED', 'AUTO_SUBMITTED') AND a.percentage IS NOT NULL AND t.resultsPublished = 1`
+        )
+        .first<{ c: number }>(),
+    ]);
+    const total = Number(countRow?.c ?? 0);
+
+    const rows = aggRows.results.map((u, idx) => ({
+      rank: offset + idx + 1,
+      userId: String(u.userId),
+      name: String(u.name ?? ""),
+      email: String(u.email ?? ""),
+      rollNo: (u.rollNo as string | null) ?? null,
+      classLabel: formatClassLabel(u),
+      averagePercent: Number(u.averagePercent ?? 0),
+      bestPercent: Number(u.bestPercent ?? 0),
+      scoredTests: Number(u.scoredTests ?? 0),
+      section: (u.section as string | null) ?? null,
+    }));
 
     return json({
       scope,
       rows,
       groups: [],
       you: rows.find((r) => r.userId === user.id) ?? null,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     });
   }
 
   // --- Students & Staff Rosters ---
   if ((pathname === "/api/admin/students-roster" || pathname === "/api/staff/students") && method === "GET") {
     if (!isStaffOrAdmin(user.role)) return json({ error: "Forbidden" }, 403);
-    const q = (url.searchParams.get("q") ?? "").trim().toLowerCase();
-    const programFilter = url.searchParams.get("program") ?? "";
+    const q = (url.searchParams.get("q") ?? "").trim();
+    const programFilter = (url.searchParams.get("program") ?? "").trim();
+    const pageParam = Number(url.searchParams.get("page") ?? 0);
+    const limitParam = Number(url.searchParams.get("limit") ?? 0);
+    const limit = limitParam > 0 ? Math.min(200, limitParam) : 100;
+    const page = pageParam > 0 ? pageParam : 1;
+    const offset = (page - 1) * limit;
 
-    const studentRows = await db
-      .prepare(`SELECT id, name, email, rollNo, program, level, section FROM User WHERE role = 'STUDENT' AND isActive = 1 ORDER BY rollNo ASC, name ASC`)
+    let whereSql = `WHERE u.role = 'STUDENT' AND u.isActive = 1`;
+    const binds: unknown[] = [];
+    if (programFilter) {
+      whereSql += ` AND u.program = ?`;
+      binds.push(programFilter);
+    }
+    if (q) {
+      whereSql += ` AND (u.name LIKE ? OR u.email LIKE ? OR u.rollNo LIKE ?)`;
+      binds.push(`%${q}%`, `%${q}%`, `%${q}%`);
+    }
+
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS c FROM User u ${whereSql}`)
+      .bind(...binds)
+      .first<{ c: number }>();
+    const totalStudents = Number(countRow?.c ?? 0);
+
+    const rosterRows = await db
+      .prepare(
+        `SELECT u.id, u.name, u.email, u.rollNo, u.program, u.level, u.section,
+                COUNT(a.id) AS submitted,
+                AVG(a.percentage) AS avgPct,
+                MAX(a.percentage) AS bestPct,
+                MAX(a.submittedAt) AS lastAt
+         FROM User u
+         LEFT JOIN TestAttempt a ON a.userId = u.id AND a.status IN ('SUBMITTED', 'AUTO_SUBMITTED')
+         ${whereSql}
+         GROUP BY u.id
+         ORDER BY u.rollNo ASC, u.name ASC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(...binds, limit, offset)
       .all<Record<string, unknown>>();
 
-    const students = [];
-    for (const s of studentRows.results) {
-      if (programFilter && s.program !== programFilter) continue;
-      if (
-        q &&
-        !String(s.name ?? "").toLowerCase().includes(q) &&
-        !String(s.email ?? "").toLowerCase().includes(q) &&
-        !String(s.rollNo ?? "").toLowerCase().includes(q)
-      ) {
-        continue;
-      }
-      const stats = await db
-        .prepare(
-          `SELECT COUNT(*) AS submitted, AVG(percentage) AS avgPct, MAX(percentage) AS bestPct, MAX(submittedAt) AS lastAt
-           FROM TestAttempt WHERE userId = ? AND status IN ('SUBMITTED', 'AUTO_SUBMITTED')`
-        )
-        .bind(s.id)
-        .first<{ submitted: number; avgPct: number | null; bestPct: number | null; lastAt: string | null }>();
-
-      students.push({
-        id: s.id,
-        name: s.name,
-        email: s.email,
-        rollNo: s.rollNo ?? null,
-        program: s.program ?? null,
-        classLabel: formatClassLabel(s),
-        submitted: Number(stats?.submitted ?? 0),
-        scored: stats?.avgPct != null ? Number(stats.submitted ?? 0) : 0,
-        averagePercent: stats?.avgPct != null ? Math.round(stats.avgPct * 10) / 10 : null,
-        bestPercent: stats?.bestPct != null ? Math.round(stats.bestPct * 10) / 10 : null,
-        lastSubmittedAt: stats?.lastAt ?? null,
-      });
-    }
+    const students = rosterRows.results.map((s) => ({
+      id: s.id,
+      name: s.name,
+      email: s.email,
+      rollNo: s.rollNo ?? null,
+      program: s.program ?? null,
+      classLabel: formatClassLabel(s),
+      submitted: Number(s.submitted ?? 0),
+      scored: s.avgPct != null ? Number(s.submitted ?? 0) : 0,
+      averagePercent: s.avgPct != null ? Math.round(Number(s.avgPct) * 10) / 10 : null,
+      bestPercent: s.bestPct != null ? Math.round(Number(s.bestPct) * 10) / 10 : null,
+      lastSubmittedAt: (s.lastAt as string | null) ?? null,
+    }));
 
     return json({
       students,
       totals: {
-        students: students.length,
+        students: totalStudents,
         withScores: students.filter((s) => s.averagePercent != null).length,
+      },
+      pagination: {
+        page,
+        limit,
+        total: totalStudents,
+        totalPages: Math.max(1, Math.ceil(totalStudents / limit)),
       },
     });
   }
@@ -452,34 +577,193 @@ export async function handlePhase3Routes(
       return json({ ok: true });
     }
     if (sub === "tests" && method === "GET") {
-      const rows = await db.prepare(`SELECT a.*, t.title FROM TestAttempt a JOIN Test t ON t.id = a.testId WHERE a.userId = ? ORDER BY a.startedAt DESC`).bind(targetId).all();
-      return json({ attempts: rows.results });
+      const target = await db.prepare(`SELECT id, role, program, level, section FROM User WHERE id = ? LIMIT 1`).bind(targetId).first<Record<string, unknown>>();
+      if (!target) return json({ error: "User not found" }, 404);
+
+      const attRows = await db
+        .prepare(
+          `SELECT a.id, a.startedAt, a.submittedAt, a.score, a.retakeAllowed,
+                  t.id AS testId, t.title, t.assessmentType, t.resultsPublished, t.maxScore,
+                  c.id AS creatorId, c.name AS creatorName, c.role AS creatorRole
+           FROM TestAttempt a
+           JOIN Test t ON t.id = a.testId
+           LEFT JOIN User c ON c.id = t.createdById
+           WHERE a.userId = ?
+           ORDER BY a.startedAt DESC`
+        )
+        .bind(targetId)
+        .all<Record<string, unknown>>();
+
+      const attempts = attRows.results.map((a) => ({
+        id: String(a.id),
+        startedAt: String(a.startedAt),
+        submittedAt: (a.submittedAt as string | null) ?? null,
+        score: a.score != null ? Number(a.score) : null,
+        retakeAllowed: Boolean(a.retakeAllowed),
+        maxScore: Number(a.maxScore ?? 100),
+        test: {
+          id: String(a.testId),
+          title: String(a.title ?? ""),
+          assessmentType: String(a.assessmentType ?? "APTITUDE"),
+          resultsPublished: Boolean(a.resultsPublished),
+          createdBy: {
+            id: String(a.creatorId ?? ""),
+            name: String(a.creatorName ?? "Admin"),
+            role: String(a.creatorRole ?? "ADMIN"),
+          },
+        },
+      }));
+
+      const assignedRows = await db
+        .prepare(
+          `SELECT t.*, c.name AS creatorName, c.role AS creatorRole,
+                  (SELECT COUNT(*) FROM Question q WHERE q.testId = t.id) AS questionCount
+           FROM Test t
+           LEFT JOIN User c ON c.id = t.createdById
+           WHERE t.isPublished = 1
+           ORDER BY t.createdAt DESC`
+        )
+        .all<Record<string, unknown>>();
+
+      const assignedTests = assignedRows.results.map((t) => ({
+        id: String(t.id),
+        title: String(t.title ?? ""),
+        assessmentType: String(t.assessmentType ?? "APTITUDE"),
+        maxScore: Number(t.maxScore ?? 100),
+        durationMin: Number(t.durationMin ?? 30),
+        questionCount: Number(t.questionCount ?? 0),
+        resultsPublished: Boolean(t.resultsPublished),
+        availableFrom: (t.availableFrom as string | null) ?? null,
+        availableUntil: (t.availableUntil as string | null) ?? null,
+        audience: formatClassLabel(t),
+        createdBy: {
+          id: String(t.createdById ?? ""),
+          name: String(t.creatorName ?? "Admin"),
+          role: String(t.creatorRole ?? "ADMIN"),
+        },
+        latestAttempt: attempts.find((a) => a.test.id === t.id)
+          ? {
+              id: attempts.find((a) => a.test.id === t.id)!.id,
+              startedAt: attempts.find((a) => a.test.id === t.id)!.startedAt,
+              submittedAt: attempts.find((a) => a.test.id === t.id)!.submittedAt,
+              score: attempts.find((a) => a.test.id === t.id)!.score,
+              retakeAllowed: attempts.find((a) => a.test.id === t.id)!.retakeAllowed,
+            }
+          : null,
+      }));
+
+      const uploadedRows = await db
+        .prepare(
+          `SELECT t.*,
+                  (SELECT COUNT(*) FROM Question q WHERE q.testId = t.id) AS questionCount,
+                  (SELECT COUNT(*) FROM TestAttempt a WHERE a.testId = t.id) AS attemptCount
+           FROM Test t WHERE t.createdById = ? ORDER BY t.createdAt DESC`
+        )
+        .bind(targetId)
+        .all<Record<string, unknown>>();
+
+      const uploadedTests = uploadedRows.results.map((t) => ({
+        id: String(t.id),
+        title: String(t.title ?? ""),
+        assessmentType: String(t.assessmentType ?? "APTITUDE"),
+        maxScore: Number(t.maxScore ?? 100),
+        durationMin: Number(t.durationMin ?? 30),
+        questionCount: Number(t.questionCount ?? 0),
+        attemptCount: Number(t.attemptCount ?? 0),
+        isPublished: Boolean(t.isPublished),
+        resultsPublished: Boolean(t.resultsPublished),
+        availableFrom: (t.availableFrom as string | null) ?? null,
+        availableUntil: (t.availableUntil as string | null) ?? null,
+        audience: formatClassLabel(t),
+        createdAt: String(t.createdAt ?? ""),
+      }));
+
+      return json({
+        role: String(target.role ?? "STUDENT"),
+        attempts,
+        assignedTests,
+        uploadedTests,
+      });
     }
     if (!sub && method === "GET") {
       const u = await db.prepare(`SELECT id, email, name, role, program, levelType, level, section, rollNo, isActive, createdAt FROM User WHERE id = ? LIMIT 1`).bind(targetId).first<Record<string, unknown>>();
       if (!u) return json({ error: "User not found" }, 404);
       return json({ user: { ...u, isActive: Boolean(u.isActive) } });
     }
-    if (!sub && method === "PATCH") {
+    if (!sub && (method === "PATCH" || method === "PUT")) {
       const body = await readJson<Record<string, unknown>>(request);
-      if (typeof body.name === "string") {
+      const existing = await db
+        .prepare(`SELECT id, email, name, role, program, levelType, level, section, rollNo FROM User WHERE id = ? LIMIT 1`)
+        .bind(targetId)
+        .first<Record<string, unknown>>();
+      if (!existing) return json({ error: "User not found" }, 404);
+
+      const nextEmail =
+        typeof body.email === "string" && body.email.trim()
+          ? body.email.trim().toLowerCase()
+          : String(existing.email);
+      if (nextEmail !== String(existing.email)) {
+        const dup = await db
+          .prepare(`SELECT id FROM User WHERE email = ? AND id != ? LIMIT 1`)
+          .bind(nextEmail, targetId)
+          .first<{ id: string }>();
+        if (dup) return json({ error: "Another account already uses this email." }, 409);
+      }
+
+      const nextName =
+        typeof body.name === "string" && body.name.trim()
+          ? body.name.trim()
+          : String(existing.name);
+      const nextRole =
+        typeof body.role === "string" && body.role.trim()
+          ? body.role.trim()
+          : String(existing.role);
+      const nextProgram =
+        "program" in body ? (body.program ? String(body.program) : null) : (existing.program ?? null);
+      const nextLevelType =
+        "levelType" in body ? (body.levelType ? String(body.levelType) : null) : (existing.levelType ?? null);
+      const nextLevel =
+        "level" in body
+          ? body.level !== null && body.level !== ""
+            ? Number(body.level)
+            : null
+          : (existing.level ?? null);
+      const nextSection =
+        "section" in body ? (body.section ? String(body.section).trim() : null) : (existing.section ?? null);
+      const nextRollNo =
+        "rollNo" in body
+          ? typeof body.rollNo === "string"
+            ? body.rollNo.trim() || null
+            : null
+          : (existing.rollNo ?? null);
+
+      await db
+        .prepare(
+          `UPDATE User
+           SET name = ?, email = ?, role = ?, program = ?, levelType = ?, level = ?, section = ?, rollNo = ?
+           WHERE id = ?`
+        )
+        .bind(nextName, nextEmail, nextRole, nextProgram, nextLevelType, nextLevel, nextSection, nextRollNo, targetId)
+        .run();
+
+      if (typeof body.password === "string" && body.password.trim()) {
+        if (body.password.length < 8) {
+          return json({ error: "Password must be at least 8 characters." }, 400);
+        }
         await db
-          .prepare(`UPDATE User SET name = ?, role = COALESCE(?, role), program = ?, level = ?, section = ?, rollNo = ? WHERE id = ?`)
-          .bind(
-            body.name,
-            body.role ?? null,
-            body.program ?? null,
-            body.level ?? null,
-            body.section ?? null,
-            body.rollNo ?? null,
-            targetId
-          )
+          .prepare(`UPDATE User SET passwordHash = ? WHERE id = ?`)
+          .bind(hashPassword(body.password), targetId)
           .run();
       }
-      if (typeof body.password === "string" && body.password.length >= 8) {
-        await db.prepare(`UPDATE User SET passwordHash = ? WHERE id = ?`).bind(hashPassword(body.password), targetId).run();
-      }
-      return json({ ok: true });
+
+      const updated = await db
+        .prepare(`SELECT id, email, name, role, program, levelType, level, section, rollNo, isActive, createdAt FROM User WHERE id = ? LIMIT 1`)
+        .bind(targetId)
+        .first<Record<string, unknown>>();
+      return json({
+        ok: true,
+        user: updated ? { ...updated, isActive: Boolean(updated.isActive) } : null,
+      });
     }
     if (!sub && method === "DELETE") {
       if (targetId === user.id) return json({ error: "Cannot delete your own admin account." }, 400);
@@ -508,9 +792,155 @@ export async function handlePhase3Routes(
     });
   }
 
-  if ((pathname === "/api/staff/analytics" || pathname === "/api/student/analytics") && method === "GET") {
+  if ((pathname === "/api/staff/analytics" || pathname === "/api/admin/analytics") && method === "GET") {
+    if (!isStaffOrAdmin(user.role)) return json({ error: "Forbidden" }, 403);
+    const testIdFilter = url.searchParams.get("testId") ?? "";
+    const programFilter = url.searchParams.get("program") ?? "";
+    const passRatio = Math.min(1, Math.max(0.01, Number(url.searchParams.get("passRatio") ?? 0.5) || 0.5));
+    const passPct = passRatio * 100;
+
+    const attRows = await db
+      .prepare(
+        `SELECT a.id, a.testId, a.percentage, a.proctorFlagged,
+                t.title AS testTitle,
+                u.program, u.level, u.section
+         FROM TestAttempt a
+         JOIN Test t ON t.id = a.testId
+         JOIN User u ON u.id = a.userId
+         WHERE a.status IN ('SUBMITTED', 'AUTO_SUBMITTED')`
+      )
+      .all<Record<string, unknown>>();
+
+    const filtered = attRows.results.filter((r) => {
+      if (testIdFilter && r.testId !== testIdFilter) return false;
+      if (programFilter && r.program !== programFilter) return false;
+      return true;
+    });
+
+    const scored = filtered.filter((r) => r.percentage != null);
+    const averagePercent = scored.length
+      ? Math.round((scored.reduce((s, r) => s + Number(r.percentage ?? 0), 0) / scored.length) * 10) / 10
+      : null;
+    const passRate = scored.length
+      ? Math.round((scored.filter((r) => Number(r.percentage ?? 0) >= passPct).length / scored.length) * 1000) / 10
+      : null;
+    const flaggedAttempts = filtered.filter((r) => Boolean(r.proctorFlagged)).length;
+
+    const byTestMap = new Map<string, { title: string; rows: Record<string, unknown>[] }>();
+    const classMap = new Map<string, { label: string; rows: Record<string, unknown>[] }>();
+
+    for (const r of filtered) {
+      const tid = String(r.testId);
+      const tEntry = byTestMap.get(tid) ?? { title: String(r.testTitle ?? ""), rows: [] };
+      tEntry.rows.push(r);
+      byTestMap.set(tid, tEntry);
+
+      const cKey = `${r.program ?? "NONE"}:${r.level ?? ""}:${r.section ?? ""}`;
+      const cLabel = formatClassLabel(r);
+      const cEntry = classMap.get(cKey) ?? { label: cLabel, rows: [] };
+      cEntry.rows.push(r);
+      classMap.set(cKey, cEntry);
+    }
+
+    const byTest = Array.from(byTestMap.entries()).map(([testId, entry]) => {
+      const s = entry.rows.filter((r) => r.percentage != null);
+      const avg = s.length ? Math.round((s.reduce((sum, r) => sum + Number(r.percentage ?? 0), 0) / s.length) * 10) / 10 : 0;
+      const pr = s.length ? Math.round((s.filter((r) => Number(r.percentage ?? 0) >= passPct).length / s.length) * 1000) / 10 : 0;
+      return {
+        testId,
+        title: entry.title,
+        attempts: entry.rows.length,
+        averagePercent: avg,
+        passRate: pr,
+        flaggedAttempts: entry.rows.filter((r) => Boolean(r.proctorFlagged)).length,
+      };
+    });
+
+    const classAverages = Array.from(classMap.entries()).map(([key, entry]) => {
+      const s = entry.rows.filter((r) => r.percentage != null);
+      const avg = s.length ? Math.round((s.reduce((sum, r) => sum + Number(r.percentage ?? 0), 0) / s.length) * 10) / 10 : 0;
+      const pr = s.length ? Math.round((s.filter((r) => Number(r.percentage ?? 0) >= passPct).length / s.length) * 1000) / 10 : 0;
+      return {
+        key,
+        label: entry.label,
+        attempts: entry.rows.length,
+        averagePercent: avg,
+        passRate: pr,
+      };
+    });
+
+    const bands = [
+      { label: "0–39%", min: 0, max: 39, count: 0 },
+      { label: "40–59%", min: 40, max: 59, count: 0 },
+      { label: "60–79%", min: 60, max: 79, count: 0 },
+      { label: "80–100%", min: 80, max: 100, count: 0 },
+    ];
+    for (const r of scored) {
+      const p = Number(r.percentage ?? 0);
+      const band = bands.find((b) => p >= b.min && p <= b.max) ?? bands[3]!;
+      band.count++;
+    }
+
     return json({
-      summary: { submittedAttempts: 0, averagePercent: null, passRate: null, flaggedAttempts: 0, testsIncluded: 0 },
+      passRatio,
+      summary: {
+        submittedAttempts: filtered.length,
+        averagePercent,
+        passRate,
+        flaggedAttempts,
+        testsIncluded: byTest.length,
+      },
+      classAverages,
+      weakTopics: [],
+      byTest,
+      scoreDistribution: bands,
+    });
+  }
+
+  if (pathname === "/api/student/analytics" && method === "GET") {
+    const rows = await db
+      .prepare(
+        `SELECT a.id, a.testId, a.score, a.percentage, a.submittedAt, t.title, t.maxScore, t.passPercentage
+         FROM TestAttempt a
+         JOIN Test t ON t.id = a.testId
+         WHERE a.userId = ? AND a.status IN ('SUBMITTED', 'AUTO_SUBMITTED') AND t.resultsPublished = 1 AND a.percentage IS NOT NULL
+         ORDER BY a.submittedAt ASC`
+      )
+      .bind(user.id)
+      .all<Record<string, unknown>>();
+
+    const list = rows.results;
+    const pcts = list.map((r) => Number(r.percentage ?? 0));
+    const avg = pcts.length ? Math.round((pcts.reduce((s, p) => s + p, 0) / pcts.length) * 10) / 10 : null;
+    const bestRow = list.reduce<Record<string, unknown> | null>(
+      (best, cur) => (!best || Number(cur.percentage ?? 0) > Number(best.percentage ?? 0) ? cur : best),
+      null
+    );
+    const passCount = list.filter((r) => Number(r.percentage ?? 0) >= Number(r.passPercentage ?? 50)).length;
+
+    return json({
+      summary: {
+        scoredTests: list.length,
+        averagePercent: avg,
+        bestPercent: bestRow ? Math.round(Number(bestRow.percentage ?? 0) * 10) / 10 : null,
+        bestTitle: bestRow ? String(bestRow.title ?? "") : null,
+        passRate: list.length ? Math.round((passCount / list.length) * 100) : null,
+        passMark: 50,
+      },
+      trend: list.map((r) => ({
+        id: String(r.id),
+        label: String(r.title ?? ""),
+        percent: Math.round(Number(r.percentage ?? 0)),
+        submittedAt: String(r.submittedAt ?? ""),
+      })),
+      byTest: list.map((r) => ({
+        id: String(r.id),
+        testId: String(r.testId),
+        title: String(r.title ?? ""),
+        percent: Math.round(Number(r.percentage ?? 0)),
+        score: Number(r.score ?? 0),
+        maxScore: Number(r.maxScore ?? 100),
+      })),
       scoreDistribution: [],
     });
   }
@@ -521,16 +951,18 @@ export async function handlePhase3Routes(
 
   // --- College Settings & Academic Admin ---
   if (pathname === "/api/college-settings" && method === "GET") {
-    const cs = await db.prepare(`SELECT * FROM CollegeSettings WHERE id = 'default' LIMIT 1`).first<Record<string, unknown>>();
-    return json({
-      settings: cs ?? {
-        id: "default",
-        name: "G.P. Pharmacy College",
-        shortName: "GP Pharmacy",
-        tagline: "The Future of Pharmacy",
-        emailDomain: "gppharmacy.edu",
-        batchYears: "2023,2024,2025,2026,2027",
-      },
+    return cachedJson(`${url.origin}/__cache/college-settings`, 300, async () => {
+      const cs = await db.prepare(`SELECT * FROM CollegeSettings WHERE id = 'default' LIMIT 1`).first<Record<string, unknown>>();
+      return {
+        settings: cs ?? {
+          id: "default",
+          name: "G.P. Pharmacy College",
+          shortName: "GP Pharmacy",
+          tagline: "The Future of Pharmacy",
+          emailDomain: "gppharmacy.edu",
+          batchYears: "2023,2024,2025,2026,2027",
+        },
+      };
     });
   }
 
@@ -548,6 +980,11 @@ export async function handlePhase3Routes(
         String(body.emailDomain ?? "gppharmacy.edu")
       )
       .run();
+    await purgeEdgeCache([
+      `${url.origin}/__cache/college-settings`,
+      `${url.origin}/__cache/settings-public`,
+      `${url.origin}/__cache/academic-catalog`,
+    ]);
     const cs = await db.prepare(`SELECT * FROM CollegeSettings WHERE id = 'default' LIMIT 1`).first();
     return json({ settings: cs });
   }
@@ -556,15 +993,59 @@ export async function handlePhase3Routes(
     if (!isAdmin(user.role)) return json({ error: "Forbidden" }, 403);
     const program = url.searchParams.get("program") ?? "";
     const year = Number(url.searchParams.get("year") ?? 0);
-    const stu = await db
-      .prepare(`SELECT COUNT(*) AS c FROM User WHERE role = 'STUDENT' AND program = ? AND level = ?`)
-      .bind(program, year)
+    // Batch joining year maps to level (e.g. currentYear - joiningYear + 1) or matches all students in program if level is null
+    const currentYear = new Date().getFullYear();
+    const estimatedLevel = year > 2000 ? Math.max(1, currentYear - year + 1) : null;
+
+    const stuRows = await db
+      .prepare(
+        estimatedLevel
+          ? `SELECT id, isActive FROM User WHERE role = 'STUDENT' AND program = ? AND (level = ? OR level IS NULL)`
+          : `SELECT id, isActive FROM User WHERE role = 'STUDENT' AND program = ?`
+      )
+      .bind(...(estimatedLevel ? [program, estimatedLevel] : [program]))
+      .all<{ id: string; isActive: number }>();
+
+    const students = stuRows.results.length;
+    const activeStudents = stuRows.results.filter((s) => s.isActive === 1).length;
+
+    const testRow = await db
+      .prepare(`SELECT COUNT(*) AS c FROM Test WHERE program = ? OR program IS NULL`)
+      .bind(program)
       .first<{ c: number }>();
+
+    const stuIds = stuRows.results.map((s) => s.id);
+    let submittedAttempts = 0;
+    let passedAttempts = 0;
+    let averagePercent: number | null = null;
+    if (stuIds.length > 0) {
+      const placeholders = stuIds.map(() => "?").join(",");
+      const attRows = await db
+        .prepare(
+          `SELECT a.percentage, t.passPercentage
+           FROM TestAttempt a JOIN Test t ON t.id = a.testId
+           WHERE a.userId IN (${placeholders}) AND a.status IN ('SUBMITTED', 'AUTO_SUBMITTED')`
+        )
+        .bind(...stuIds)
+        .all<{ percentage: number | null; passPercentage: number | null }>();
+      submittedAttempts = attRows.results.length;
+      const scored = attRows.results.filter((a) => a.percentage != null);
+      if (scored.length > 0) {
+        averagePercent =
+          Math.round((scored.reduce((s, a) => s + Number(a.percentage ?? 0), 0) / scored.length) * 10) / 10;
+        passedAttempts = scored.filter(
+          (a) => Number(a.percentage ?? 0) >= Number(a.passPercentage ?? 50)
+        ).length;
+      }
+    }
+
     return json({
-      totalStudents: Number(stu?.c ?? 0),
-      activeStudents: Number(stu?.c ?? 0),
-      inactiveStudents: 0,
-      staffCount: 0,
+      students,
+      activeStudents,
+      tests: Number(testRow?.c ?? 0),
+      submittedAttempts,
+      averagePercent,
+      passedAttempts,
     });
   }
 

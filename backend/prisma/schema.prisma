@@ -235,6 +235,9 @@ model Test {
 
   durationMin Int           @default(30)
 
+  /// Optional per-question timer in seconds (null = no per-question limit).
+  questionTimeSec Int?
+
   /// How many MCQ items each student gets from the bank (null = all questions).
   questionsPerAttempt Int?
 
@@ -324,6 +327,8 @@ model Question {
 
   marks          Float @default(1)
   negativeMarks  Float @default(0)
+  /// Optional per-question timer override in seconds.
+  timeLimitSec   Int?
 
   explanation String?
 

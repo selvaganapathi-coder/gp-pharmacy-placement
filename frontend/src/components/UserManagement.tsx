@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
 import { BulkStudentImport } from "@/components/BulkStudentImport";
@@ -79,6 +79,7 @@ export function UserManagement({
   onExternalPanelHandled,
   hidePrimaryActions = false,
   compact = false,
+  onServerFilterChange,
 }: {
   users: UserRow[];
   onRefresh: () => void;
@@ -89,6 +90,8 @@ export function UserManagement({
   hidePrimaryActions?: boolean;
   /** Fill parent height; only the table body scrolls. */
   compact?: boolean;
+  /** Sync search/role/program filters with server-side pagination. */
+  onServerFilterChange?: (q: { search: string; role: string; program: string }) => void;
 }) {
   const navigate = useNavigate();
   const [panel, setPanel] = useState<Panel>("none");
@@ -100,6 +103,21 @@ export function UserManagement({
     ...defaultUserFilters,
     sortBy: "name",
   }));
+  const lastServerQueryRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!onServerFilterChange) return;
+    const search = (filters.search || filters.rollQuery || "").trim();
+    const role = filters.role || "";
+    const program = filters.program || "";
+    const serialized = `${search}|${role}|${program}`;
+    if (serialized === lastServerQueryRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastServerQueryRef.current = serialized;
+      onServerFilterChange({ search, role, program });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [filters.search, filters.rollQuery, filters.role, filters.program, onServerFilterChange]);
 
   useEffect(() => {
     if (!highlightEmail) return;

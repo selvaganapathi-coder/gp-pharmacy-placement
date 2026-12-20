@@ -39,6 +39,8 @@ export type QuestionInput = {
   correctIndex: number;
   /** Marks for a correct answer (default 1). */
   marks?: number;
+  /** Optional per-question timer override in seconds. */
+  timeLimitSec?: number | null;
   /** Deduction when negative marking is on (default 0). */
   negativeMarks?: number;
   /** Free-text topic / sub-topic (shown as subcategory in the bank). */

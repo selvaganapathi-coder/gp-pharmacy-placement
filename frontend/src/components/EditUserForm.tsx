@@ -109,11 +109,11 @@ export function EditUserForm({
     setError(null);
     if (
       user.role !== "ADMIN" &&
-      (!program || !levelType || level === "" || (user.role === "STUDENT" && !section))
+      (!program || !levelType || level === "")
     ) {
       setError(
         user.role === "STUDENT"
-          ? "Select program, year, and section for this student."
+          ? "Select program and year for this student."
           : "Select a class for this user."
       );
       return;

@@ -19,12 +19,14 @@ type TestRow = {
   maxScore?: number;
   availableUntil?: string | null;
   availableFrom: string | null;
+  allowRetake?: boolean;
   _count: { questions: number };
   latestAttempt: {
     id: string;
     submittedAt: string | null;
     score: number | null;
     startedAt: string;
+    retakeAllowed?: boolean;
   } | null;
 };
 
@@ -74,7 +76,7 @@ export function StudentTestsPage() {
   }, []);
 
   const open = useMemo(
-    () => tests.filter((t) => !t.latestAttempt?.submittedAt),
+    () => tests.filter((t) => !t.latestAttempt?.submittedAt || t.latestAttempt?.retakeAllowed),
     [tests]
   );
 
@@ -225,7 +227,11 @@ function TestListCard({ t }: { t: TestRow }) {
             to={`/dashboard/student/test/${t.id}`}
             className="btn-primary min-h-11 w-full sm:w-auto"
           >
-            {t.latestAttempt ? "Continue" : "Start test"}
+            {t.latestAttempt?.submittedAt && t.latestAttempt?.retakeAllowed
+              ? "Retake test"
+              : t.latestAttempt
+                ? "Continue"
+                : "Start test"}
           </Link>
         )}
       </div>
